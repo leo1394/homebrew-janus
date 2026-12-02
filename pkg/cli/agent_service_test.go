@@ -92,7 +92,7 @@ func TestAgentServiceLocalEndToEnd(t *testing.T){
     credential,err:=agentservice.ReadCredential(credentialPath);if err!=nil{t.Fatal(err)}
     httpCommand,err:=New(Options{Store:s,Runtime:r});if err!=nil{t.Fatal(err)}
     httpCtx,httpCancel:=context.WithCancel(ctx);defer httpCancel();httpCommand.SetContext(httpCtx)
-    httpReady:=&httpReadyWriter{url:make(chan string,1)};httpCommand.SetOut(httpReady);httpCommand.SetErr(io.Discard);httpCommand.SetArgs([]string{"agent","a2a","--directory",directory,"--credential-file",credentialPath})
+    httpReady:=&httpReadyWriter{url:make(chan string,1)};httpCommand.SetOut(httpReady);httpCommand.SetErr(io.Discard);httpCommand.SetArgs([]string{"agent","a2x","--directory",directory,"--credential-file",credentialPath})
     httpDone:=make(chan error,1);go func(){httpDone<-httpCommand.Execute()}()
     var httpURL string;select{case httpURL=<-httpReady.url:case err:=<-httpDone:t.Fatal(err);case <-time.After(5*time.Second):t.Fatal("HTTP adapter not ready")}
     httpCall:=func(method string)string{t.Helper();body,_:=json.Marshal(map[string]any{"jsonrpc":"2.0","id":1,"method":method,"params":map[string]any{}});req,_:=http.NewRequest("POST",httpURL,bytes.NewReader(body));req.Header.Set("Authorization","Bearer "+credential.Credential);req.Header.Set("Content-Type","application/json");response,err:=(&http.Client{Timeout:5*time.Second+r.longDuration}).Do(req);if err!=nil{t.Fatal(err)};defer response.Body.Close();data,err:=io.ReadAll(response.Body);if err!=nil{t.Fatal(err)};if bytes.Contains(data,[]byte(credential.Credential)){t.Fatal("HTTP credential leaked")};return string(data)}

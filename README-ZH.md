@@ -88,7 +88,7 @@ Agent 设备显示为 `PLATFORM=a2x`，类型由远端服务确认。
 <tr><td><code>disconnect&nbsp;[ID|NAME&nbsp;...]</code></td><td>停止主连接复用，保留活动 session；缺省进入选择器</td></tr>
 <tr><td><code>bridge&nbsp;[ID|NAME]</code></td><td>通过逐行 JSON 为桌面客户端桥接已认证的 A2X/Pi 会话；缺省目标时列出 Agent 设备</td></tr>
 <tr><td><code>remove&nbsp;[ID|NAME&nbsp;...]</code></td><td>缺省时多选设备或账户；拒绝同名歧义及删除被引用账户；删除 MySQL 设备仍保留账户</td></tr>
-<tr><td><code>credential&nbsp;--recover&nbsp;ID|NAME</code></td><td>通过原生窗口验证并切换 SSH 或 MySQL 凭据，保留旧条目</td></tr>
+<tr><td><code>credential&nbsp;--rotate&nbsp;ID|NAME</code></td><td>通过原生窗口验证并切换 SSH 或 MySQL 凭据，保留旧条目</td></tr>
 <tr><td><code>credential&nbsp;[--json]</code></td><td>列出账户；--edit 验证并更换密码，--remove 删除未被设备引用的账户</td></tr>
 <tr><td><code>session&nbsp;list|close|revoke</code></td><td>查看或终止受管理的 MySQL 会话</td></tr>
 <tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>修改名称；名称忽略大小写判重，必须唯一</td></tr>
@@ -105,7 +105,7 @@ Formula 管理。独立安装校验发布包后统一更新 CLI、助手、手�
 新增 Agent 时发现当前 SSH 用户可访问的实例：唯一实例直接连接，多个实例显示选择器。`--instance NAME` 指定固定路由，失败不回退。自动发现需要服务端部署相应支持；已保存设备继续使用其绑定实例。
 
 - SSH 密码仅保存在 macOS 钥匙串，不写入配置或日志；当前支持密码登录。
-- 凭据失效时，使用 `janus credential --recover ID|NAME` 重新登记，验证成功后切换并保留旧条目。
+- 凭据失效时，使用 `janus rotate ID|NAME`（等效于 `janus credential --rotate ID|NAME`）重新登记，验证成功后切换并保留旧条目。
 - `disconnect` 和 `remove` 支持多个设备及多选器；单项失败不影响其他设备，活动终端会话保留。
 - Agent 设备与恢复后的凭据记录需要 0.1.6 或更新版本。
 - 安装包含 Shell 补全和 `man janus`；更多命令用法见 `janus help`。
@@ -117,7 +117,7 @@ Formula 管理。独立安装校验发布包后统一更新 CLI、助手、手�
 janus spawn mysql reader@db.example.com -p 3306 --database analytics --ca /path/to/ca.pem
 janus connect DEVICE
 janus credential --json
-janus credential --recover ACCOUNT
+janus credential --rotate ACCOUNT
 janus session list
 janus session close SESSION_ID
 ```
@@ -140,6 +140,20 @@ clobotics auth login --confidential --resource ACCOUNT_ID
 当前 Clobotics 接入支持身份检查、授权复用和会话撤销；业务 API 需另行接入。
 
 接入方式见 [Agent CLI 对接规范](docs/cli-integration-ZH.md)。
+
+## 网站账户
+
+网站密码在 Janus 原生窗口录入，通过 Chrome/Edge 插件授权填写，不进入 AI 对话。填写不会自动提交，也不代表登录已经成功。
+
+```sh
+janus browser export ./janus-browser-extension
+# 在浏览器加载该目录中的未打包扩展，然后复制扩展 ID。
+janus browser install --browser chrome --extension-id EXTENSION_ID
+janus credential --add website --domain example.com --username alice
+janus credential --connect ACCOUNT_ID
+```
+
+首期支持普通 HTTPS 登录表单。恢复时先保存候选密码，实际测试并主动确认登录后才切换。`janus session close|revoke` 结束 Janus 授权，不清除网站 Cookie。见[浏览器接入说明](browser-extension/README-ZH.md)；商店分发及真实网站验收尚未完成。
 
 ## 设备画像
 
@@ -168,3 +182,18 @@ make build
 MySQL 不支持 TLS 时，可显式使用 `spawn mysql USER@HOST --tls disabled`；此连接未加密，原生窗口会提示，不会自动降级。
 
 账户 ID 使用 `janusacc-xxxx-xxxx-xxxx-xxxxxxxxxxxx`，总长 36 字符，后缀为随机十六进制字符；设备与账户 ID 联合检查唯一性。旧账户 ID 仍可用于查找，原钥匙串映射保持不变。未被设备引用的账户可通过 `janus remove ACCOUNT_ID` 或 `janus credential --remove ACCOUNT_ID` 删除。
+
+## 移动设备
+
+移动设备探测按需启用，依赖 ADB 或 Xcode CoreDevice。列表显示稳定UUID（输入仍兼容原始设备标识）；身份核对一致的USB和无线通道合并，可用USB优先。iOS暂不支持交互连接。
+
+```sh
+janus devices --mobile
+janus connect --mobile
+janus connect DEVICE_SERIAL
+janus pair DEVICE_SERIAL
+janus pair --platform android --pair-address 192.0.2.10:37123 --address 192.0.2.10:40123
+janus install --target ./app.apk --device DEVICE_SERIAL
+```
+
+`pair`探测已知端点后还会验证设备身份，ping成功不等于认证成功。配对码在ADB交互提示中输入。无线历史私有保存，按已知Wi-Fi环境匹配；无法读取Wi-Fi身份时不自动匹配历史。`install`复用PATH中的Ferrie，缺失时通过已有Homebrew静默安装；应用安装及卸载重装确认仍保留，首版每次安装一台设备。

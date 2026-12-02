@@ -89,7 +89,7 @@ return JSON. Available capabilities depend on the remote Agent server.
 <tr><td><code>disconnect&nbsp;[ID|NAME&nbsp;...]</code></td><td>Stop master reuse; keep existing sessions; no argument opens the selector</td></tr>
 <tr><td><code>bridge&nbsp;[ID|NAME]</code></td><td>Bridge desktop clients to authenticated A2X/Pi sessions using newline-delimited JSON; omit the target to list agent devices</td></tr>
 <tr><td><code>remove&nbsp;[ID|NAME&nbsp;...]</code></td><td>Select devices or accounts when omitted; reject ambiguous names and referenced accounts; MySQL device removal retains its account</td></tr>
-<tr><td><code>credential&nbsp;--recover&nbsp;ID|NAME</code></td><td>Recover credentials by account or device ID/name via native UI; preserve the old item</td></tr>
+<tr><td><code>credential&nbsp;--rotate&nbsp;ID|NAME</code></td><td>Rotate credentials by account or device ID/name via native UI; preserve the old item</td></tr>
 <tr><td><code>credential&nbsp;[--json]</code></td><td>List accounts; --edit verifies a replacement password; --remove deletes an unreferenced account</td></tr>
 <tr><td><code>session&nbsp;list|close|revoke</code></td><td>List or terminate managed MySQL and CLI account sessions</td></tr>
 <tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>Change the unique, case-insensitive display name</td></tr>
@@ -106,7 +106,7 @@ respects Homebrew ownership. Standalone upgrades verify release checksums and up
 Agent spawning discovers instances accessible to the SSH user: one connects directly, multiple open a selector. Use `--instance NAME` to select a fixed route without fallback. Discovery requires updated Agenux support; saved devices retain their instance binding.
 
 - SSH passwords stay in macOS Keychain, never in configuration or logs. Password authentication is currently supported.
-- Use `janus credential --recover ID|NAME` to enroll a replacement credential; it is selected only after verification succeeds, and the old item is retained.
+- Use `janus rotate ID|NAME` (equivalent to `janus credential --rotate ID|NAME`) to enroll a replacement credential; it is selected only after verification succeeds, and the old item is retained.
 - `disconnect` and `remove` support multiple devices and a multi-select picker. Individual failures do not stop other operations; active terminal sessions remain open.
 - Agent devices and recovered credential records require 0.1.6 or later.
 - Installation includes shell completion and `man janus`. See `janus help` for command details.
@@ -118,7 +118,7 @@ Agent spawning discovers instances accessible to the SSH user: one connects dire
 janus spawn mysql reader@db.example.com -p 3306 --database analytics --ca /path/to/ca.pem
 janus connect DEVICE
 janus credential --json
-janus credential --recover ACCOUNT
+janus credential --rotate ACCOUNT
 janus session list
 janus session close SESSION_ID
 ```
@@ -142,6 +142,20 @@ Janus keeps passwords in Keychain and tokens within its process; the CLI uses an
 The Clobotics integration supports identity checks, authorization reuse and session revocation; business API calls require a separate integration.
 
 For integration details, see the [Agent CLI integration guide](docs/cli-integration.md).
+
+## Website accounts
+
+Save website passwords in native Janus dialogs, then approve filling through the Chrome/Edge extension. Passwords stay out of AI conversations; filling does not automatically submit or prove a successful login.
+
+```sh
+janus browser export ./janus-browser-extension
+# Load the directory as an unpacked extension, then copy its extension ID.
+janus browser install --browser chrome --extension-id EXTENSION_ID
+janus credential --add website --domain example.com --username alice
+janus credential --connect ACCOUNT_ID
+```
+
+The first implementation supports ordinary HTTPS login forms. Recovery stages a separate password until you test it and explicitly confirm login. `janus session close|revoke` ends Janus authorization, not the website's cookies. See the [browser integration guide](browser-extension/README.md); store distribution and real-site acceptance are pending.
 
 ## Device profiles
 
@@ -171,3 +185,18 @@ Apache License 2.0. See [LICENSE](LICENSE). Third-party notices retain their ori
 For MySQL endpoints without TLS, explicitly use `spawn mysql USER@HOST --tls disabled`. Native approval identifies the unencrypted connection; no automatic downgrade occurs.
 
 Account IDs use `janusacc-xxxx-xxxx-xxxx-xxxxxxxxxxxx` (36 characters, with a random hexadecimal suffix). Device and account IDs are checked for uniqueness together. Legacy account IDs remain accepted; existing Keychain mappings are preserved. Use `janus remove ACCOUNT_ID` or `janus credential --remove ACCOUNT_ID` to delete an unreferenced account.
+
+## Mobile devices
+
+Mobile discovery is opt-in and requires ADB and/or Xcode CoreDevice. Devices use stable UUIDs (native serials remain accepted as input); verified USB and wireless transports merge, with available USB preferred. iOS interactive connections are not supported.
+
+```sh
+janus devices --mobile
+janus connect --mobile
+janus connect DEVICE_SERIAL
+janus pair DEVICE_SERIAL
+janus pair --platform android --pair-address 192.0.2.10:37123 --address 192.0.2.10:40123
+janus install --target ./app.apk --device DEVICE_SERIAL
+```
+
+`pair` verifies identity after probing known endpoints; ping alone never authenticates a device. Pairing codes stay in the interactive ADB prompt. Wireless history is private and scoped to known Wi-Fi context; unavailable Wi-Fi identity disables automatic history matching. `install` reuses Ferrie from PATH or quietly installs it through Homebrew when missing. Homebrew must already be available. App installation and destructive-reinstall confirmations remain interactive. First release supports one install target per invocation.

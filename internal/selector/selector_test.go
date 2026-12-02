@@ -20,7 +20,7 @@ func TestConvenKeysAndLayout(t *testing.T) {
 		if !strings.Contains(output.String(), text) { t.Fatalf("missing %q in %q",text,output.String()) }
 	}
 	state.handle(key{kind:keyRune, rune:'F'})
-	if state.selected[0] || !state.selected[1] || state.cursor != 1 { t.Fatal("single selection or bounded movement changed") }
+	if state.selected[0] || !state.selected[1] || state.cursor != 0 { t.Fatal("single selection or circular movement changed") }
 	state.handle(key{kind:keyEnter})
 	if state.mode != modeConfirming || state.selectedCandidates()[0].Path != "terminal:2" { t.Fatal("Enter did not submit selected device") }
 }
@@ -56,4 +56,31 @@ func TestSpaceTogglesSelection(t *testing.T) {
 	state.handle(key{kind:keyDown})
 	state.handle(key{kind:keyRune, rune:' '})
 	if state.selectedCount() != 0 { t.Fatal("space selected unavailable device") }
+}
+
+func TestCircularNavigationAndViewport(t *testing.T) {
+	for _,cardinality := range []selectionCardinality{selectionOne, selectionMany} {
+		state := newPickerStateWithOptions([]Candidate{{Name:"First"}, {Name:"Middle"}, {Name:"Last", Disabled:true}}, Prompt{}, cardinality)
+		state.handle(key{kind:keyRune, rune:'f'})
+		state.handle(key{kind:keyUp})
+		if state.cursor != 2 || !state.selected[0] { t.Fatal("up did not wrap or changed selection") }
+		state.handle(key{kind:keyRune, rune:'f'})
+		if state.selected[2] || state.notice == "" { t.Fatal("wrapped disabled candidate became selectable") }
+		var output bytes.Buffer
+		if err := renderPicker(&output, state, 80, 8); err != nil { t.Fatal(err) }
+		if !strings.Contains(output.String(), "> [-] Last") || !strings.Contains(output.String(), "Showing 3-3 of 3") { t.Fatal("viewport did not follow wrapped cursor",output.String()) }
+		state.handle(key{kind:keyDown})
+		if state.cursor != 0 || state.notice != "" { t.Fatal("down did not wrap or clear notice") }
+		output.Reset()
+		if err := renderPicker(&output, state, 80, 8); err != nil { t.Fatal(err) }
+		if !strings.Contains(output.String(), "Showing 1-1 of 3") { t.Fatal("viewport did not return to first item") }
+		state.handle(key{kind:keyRune, rune:'k'})
+		state.handle(key{kind:keyRune, rune:'j'})
+		if state.cursor != 0 { t.Fatal("j/k did not use circular navigation") }
+	}
+	for _,candidates := range [][]Candidate{nil, {{Name:"Only"}}} {
+		state := newPickerState(candidates)
+		state.handle(key{kind:keyUp}); state.handle(key{kind:keyDown})
+		if state.cursor != 0 { t.Fatal("empty/single candidate cursor changed") }
+	}
 }

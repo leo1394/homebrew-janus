@@ -8,6 +8,7 @@ type Candidate struct {
 	Tag    string
 	ShowAvailability bool
 	Disabled bool
+	DisabledReason string
 }
 
 type Prompt struct {
@@ -171,12 +172,9 @@ func (s *pickerState) move(delta int) {
 	if len(s.candidates) == 0 {
 		return
 	}
-	next := s.cursor + delta
+	next := (s.cursor + delta) % len(s.candidates)
 	if next < 0 {
-		next = 0
-	}
-	if next >= len(s.candidates) {
-		next = len(s.candidates) - 1
+		next += len(s.candidates)
 	}
 	s.cursor = next
 	s.notice = ""
@@ -186,7 +184,7 @@ func (s *pickerState) toggleCurrent() {
 	if len(s.candidates) == 0 {
 		return
 	}
-	if s.candidates[s.cursor].Disabled { s.notice = "Warning: " + s.candidates[s.cursor].Name + " is not connected and cannot be selected."; return }
+	if s.candidates[s.cursor].Disabled { s.notice = "Warning: " + s.candidates[s.cursor].Name + " is not connected and cannot be selected."; if s.candidates[s.cursor].DisabledReason!="" { s.notice=s.candidates[s.cursor].DisabledReason }; return }
 	wasSelected := s.selected[s.cursor]
 	if s.cardinality == selectionOne {
 		for index := range s.selected {

@@ -18,7 +18,7 @@ import (
     "github.com/leo1394/homebrew-janus/internal/selector"
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
-type agentFake struct{nativeTerminalTest bool;instances []janus.AgentInstance;discoveryError error;discoveries int;seenProfiles []janus.Profile;routeError error;infoName string;isolated bool;methods []string;params []json.RawMessage;mu sync.Mutex;terminal int;mfa bool;denyMFA bool;promptError bool;prompts int;infoType string;taskOnly bool;legacyInfo bool;infoInstance string;initializeType string;mfaTarget janus.AgentMFATarget}
+type agentFake struct{advertised []string;multiplex bool;nativeTerminalTest bool;instances []janus.AgentInstance;discoveryError error;discoveries int;seenProfiles []janus.Profile;routeError error;infoName string;isolated bool;methods []string;params []json.RawMessage;mu sync.Mutex;terminal int;mfa bool;denyMFA bool;promptError bool;prompts int;infoType string;taskOnly bool;legacyInfo bool;infoInstance string;initializeType string;mfaTarget janus.AgentMFATarget}
 func(f *agentFake)Ensure(context.Context,janus.Profile)error{return nil}
 func(f *agentFake)Disconnect(context.Context,janus.Profile)error{return nil}
 func(f *agentFake)Connected(context.Context,janus.Profile)(bool,error){return true,nil}
@@ -34,6 +34,10 @@ func(f *agentFake)Agenux(ctx context.Context,p janus.Profile)(io.ReadWriteCloser
             if m.Method=="auth.verify" && f.denyMFA {enc.Encode(map[string]any{"jsonrpc":"2.0","id":m.ID,"error":map[string]any{"code":-32000,"message":"fixture-code must not be logged"}});continue}
             if m.Method=="agent.info"&&f.legacyInfo{enc.Encode(map[string]any{"jsonrpc":"2.0","id":m.ID,"error":map[string]any{"code":-32601,"message":"method not found"}});continue}
             switch m.Method {case "agent.info":kind:=f.infoType;if kind==""{kind=p.DeviceType()};instance:=f.infoInstance;if instance==""{instance="fixture-instance"};result=map[string]any{"instanceId":instance,"instanceName":f.infoName,"type":kind,"capabilities":map[string]bool{"delegatedTasks":f.taskOnly}};if f.isolated{result=map[string]any{"instanceId":instance,"type":kind,"principal":map[string]string{"id":"principal-fixture","username":"owner"},"capabilities":map[string]string{"workspaceIsolation":"principal-v1"}}};case "initialize":result=map[string]any{"mfaRequired":f.mfa,"terminal":!f.taskOnly,"type":f.initializeType};case "session.list":result=map[string]any{"sessions":[]map[string]string{{"id":"s1","name":"One","title":"Server title"}}};case "session.open","session.resume":result=map[string]string{"sessionId":"s1"};case "task.send":result=map[string]string{"text":"hello"}}
+            if m.Method=="agent.info"&&len(f.advertised)>0{result.(map[string]any)["methods"]=f.advertised}
+            if m.Method=="session.discover"{result=map[string]any{"candidates":[]any{}}}
+            if f.multiplex&&m.Method=="initialize"{result.(map[string]any)["terminalMultiplex"]=map[string]int{"version":1}}
+            if f.multiplex&&m.Method=="terminal.open"{result=map[string]any{"attachmentId":"fixture-attachment","role":"view","epoch":2,"firstSeq":1,"lastSeq":0}}
             if enc.Encode(map[string]any{"jsonrpc":"2.0","id":m.ID,"result":result})!=nil{return}
             if m.Method=="terminal.open"&&f.nativeTerminalTest{
                 enc.Encode(map[string]any{"jsonrpc":"2.0","method":"terminal.data","params":map[string]string{"sessionId":"s1","data":base64.StdEncoding.EncodeToString([]byte("ADAPTER_TUI_READY"))}})
@@ -232,4 +236,14 @@ func TestSpawnAgentByTerminalName(t *testing.T){
     rows=append(rows,janus.Profile{ID:"terminal:four",Name:"runner",Platform:"terminal",Type:"ssh"})
     if _,err:=terminalByReference(rows,"Runner");err==nil||!strings.Contains(err.Error(),"ambiguous"){t.Fatal(err)}
     if p,err:=terminalByReference(rows,"terminal:one");err!=nil||p.ID!="terminal:one"{t.Fatal(p,err)}
+}
+
+func TestAttachedSessionIsVisibleButCannotBeChosen(t *testing.T){
+    sessions:=[]a2x.Session{{ID:"busy",Name:"Busy",TerminalAttached:func()*bool{v:=true;return &v}()}}
+    got,err:=chooseAgentSession(sessions,"busy",func(rows []selector.Candidate)(selector.Candidate,bool,error){
+        if len(rows)!=2||rows[0].Path!=""||!rows[1].Disabled||rows[1].Detail==""||rows[1].DisabledReason==""{t.Fatal(rows)}
+        return rows[0],true,nil
+    });if err!=nil||got!=""{t.Fatal(got,err)}
+    _,err=chooseAgentSession(sessions,"busy",func(rows []selector.Candidate)(selector.Candidate,bool,error){return selector.Candidate{Path:"busy"},true,nil})
+    if err==nil{t.Fatal("occupied session accepted")}
 }

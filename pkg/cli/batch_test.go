@@ -8,6 +8,7 @@ import (
     "strings"
     "testing"
 
+    "github.com/spf13/cobra"
     "github.com/leo1394/homebrew-janus/internal/store"
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
@@ -65,4 +66,45 @@ func TestMixedRemovalTargetsAndAmbiguity(t *testing.T){
     calls:=[]string{}
     err=runTargetBatch(cmd,rows,[]string{"missing",device.ID,account.ID,account.ID},func(p janus.Profile)error{calls=append(calls,p.ID);return nil})
     if err==nil||len(calls)!=2||!strings.Contains(output.String(),"Succeeded: 2  Failed: 0  Unmatched: 1  Duplicates skipped: 1"){t.Fatal(output.String(),err,calls)}
+}
+
+func TestRemoveDevicesBeforeAccountsAndKeepReferenceProtection(t *testing.T){
+    for _,scenario:=range []string{"all-selected","reference-unselected","device-failed","credential-cancelled"}{t.Run(scenario,func(t *testing.T){
+        s:=store.Store{Root:filepath.Join(t.TempDir(),"base")}
+        first,a,_,err:=s.PrepareMySQL("fixture","db.example",3306,"first","");if err!=nil{t.Fatal(err)}
+        first,err=s.RegisterMySQL(first,a);if err!=nil{t.Fatal(err)}
+        second,b,_,err:=s.PrepareMySQL("fixture","db.example",3306,"second","");if err!=nil{t.Fatal(err)}
+        second,err=s.RegisterMySQL(second,b);if err!=nil{t.Fatal(err)}
+        account:=janus.Profile{ID:a.ID,Name:a.Name,Platform:"credential",Type:"mysql"}
+        rows:=[]janus.Profile{first,second,account};args:=[]string{account.ID,first.ID,account.Name}
+        if scenario!="reference-unselected"{args=append(args,second.ID)}
+        var output bytes.Buffer;cmd:=&cobra.Command{Use:"remove"};cmd.SetOut(&output);cmd.SetErr(&output)
+        calls:=[]string{};credentialCalls:=0
+        err=runTargetBatch(cmd,rows,args,func(p janus.Profile)error{
+            calls=append(calls,p.ID)
+            if p.Platform=="credential"{return s.RemoveAccount(p.ID,func(store.Account)error{credentialCalls++;if scenario=="credential-cancelled"{return errors.New("native approval cancelled")};return nil})}
+            if scenario=="device-failed"&&p.ID==second.ID{return errors.New("device removal failed")}
+            return s.Remove(p.ID,func(janus.Profile)error{t.Fatal("MySQL device removal tried deleting shared credential");return nil})
+        })
+        if calls[len(calls)-1]!=account.ID{t.Fatal("account executed before devices",calls)}
+        if scenario=="all-selected"{if err!=nil||credentialCalls!=1{t.Fatal("combined removal failed",err,output.String())};accounts,_:=s.Accounts();if len(accounts)!=0{t.Fatal("account retained")}}else{
+            if err==nil||!strings.Contains(err.Error(),"devices or accounts"){t.Fatal("failure summary is misleading",err)}
+            if _,err:=s.Account(a.ID);err!=nil{t.Fatal("failed account removal lost metadata")}
+            if scenario!="credential-cancelled"{if credentialCalls!=0{t.Fatal("referenced credential removal attempted")};for _,text:=range []string{"selected MySQL account",second.Name,"same batch"}{if !strings.Contains(output.String(),text){t.Fatalf("missing %q: %s",text,output.String())}}}
+        }
+        if !strings.Contains(output.String(),"Duplicates skipped: 1"){t.Fatal("deduplication lost",output.String())}
+    })}
+}
+
+func TestRemovalReferenceReportAndFinalSummary(t *testing.T){
+    account:=janus.Profile{ID:"janusacc-1111-2222-3333-444444444444",Name:"fixture account",Platform:"credential",Type:"mysql"}
+    devices:=[]janus.Profile{{ID:"database:00000000-0000-4000-8000-000000000001",Name:"First saved name"},{ID:"database:00000000-0000-4000-8000-000000000002",Name:"Second saved name"}}
+    var output bytes.Buffer;cmd:=&cobra.Command{Use:"remove"};cmd.SetOut(&output);cmd.SetErr(&output)
+    err:=runTargetBatch(cmd,[]janus.Profile{account},[]string{account.ID},func(janus.Profile)error{return &store.AccountReferencedError{Kind:"MySQL",Devices:devices}})
+    if !ErrorAlreadyReported(err){t.Fatal("batch error would append generic error/help",err)}
+    text:=output.String()
+    for _,device:=range devices{if !strings.Contains(text,device.ID+" • "+device.Name){t.Fatal("missing reference row",text)}}
+    if !strings.HasPrefix(text,"Removal failed:")||!strings.HasSuffix(text,"Total: 1  Succeeded: 0  Failed: 1\n"){t.Fatal("report order incorrect",text)}
+    for _,unexpected:=range []string{"The account has been retained.","Unmatched:","Duplicates skipped:","Run 'janus help'","\x1b["}{if strings.Contains(text,unexpected){t.Fatal("unexpected report content",unexpected,text)}}
+    if ErrorAlreadyReported(errors.New("ordinary error")){t.Fatal("ordinary error suppressed")}
 }

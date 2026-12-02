@@ -90,3 +90,49 @@ The current endpoint allows Clobotics identity inspection only. It does not forw
 5. Test initial enrollment/cancellation, failed-password rollback, connection reuse, revocation, EOF, idle expiry, successful-operation timer reset and invalidation after credential deletion. Users complete native authorization for real-resource acceptance.
 
 Implementation entry points: `pkg/cli/mysql.go` registers `session serve`; `internal/cliprovider/session.go` defines the stdio protocol; `internal/cliprovider/client.go` implements the current provider.
+
+## 6. MySQL SQL authorization
+
+`session serve` routes the first request by saved resource ID: CLI account ID or MySQL **device ID**. Keep the same stdin connection open and correlate replies. MySQL reads reuse an existing connected Janus MySQL owner. Writes/changes require a database-scoped native approval.
+
+### Reads: included in the current connected session
+
+First connect the saved MySQL device with `janus connect DEVICE`. While that reusable connection is active, omit `scope` (or use `access: "read"`) to attach to its default `sql.query` + `sql.inspect` access. `session.request` selects/attaches the device; it does not show another native approval prompt or read a password. The response reports `readAccess: "all-accessible-databases"`. MySQL account privileges still apply. `scope.database`, when supplied, is only the default database for unqualified table names, not an authorization boundary. Use `database.table` to read another database without another approval.
+
+```json
+{"version":1,"requestID":"read-1","method":"session.request","parameters":{"resourceID":"MYSQL_DEVICE_ID","taskDescription":"Read the requested task records"}}
+{"version":1,"requestID":"read-2","method":"session.execute","parameters":{"sessionID":"SESSION_ID","operation":"sql.query","sql":"SELECT * FROM example.tasks WHERE parent_id = ? ORDER BY image_url","args":["PARENT_ID"],"maxRows":1000,"timeoutMs":60000}}
+```
+
+`sql.inspect` with no default database lists accessible table metadata across databases; with a default database it lists that database's tables, or columns when `table` is supplied. The initial MySQL connection prompt discloses all-accessible-database Agent reads. Accounts with write privileges can still receive a read-only lease: query grammar, server read-only transactions and BASE TABLE checks enforce this lease's restriction. The server enforces its own account privileges.
+
+The restricted read grammar supports single-table SELECT, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT and COUNT/SUM/AVG/MIN/MAX/COALESCE/LOWER/UPPER/LENGTH/ROUND/ABS. FROM accepts `database.table`; values use placeholders and identifiers are simple ASCII names. Quoted literals/identifiers, JOINs, subqueries, CTEs, views, routines, arbitrary functions, variables, locking reads, comments and multiple statements remain unsupported. Unsupported SQL is not rewritten or retried.
+
+### Writes/changes: one native approval per database
+
+Open a separate `session serve` process and request `scope: {"access":"write","database":"example"}`. One native approval permits all supported INSERT/UPDATE/DELETE/ALTER operations in that database, plus existing reads. There is no per-statement-type approval. Read access cannot upgrade itself; write access requires a database. Legacy explicit write-operation scopes normalize to the same two-tier model and the native prompt describes the complete write/change scope. MySQL privileges are not elevated.
+
+```json
+{"version":1,"requestID":"write-1","method":"session.request","parameters":{"resourceID":"MYSQL_DEVICE_ID","scope":{"access":"write","database":"example"},"taskDescription":"Update the approved task status"}}
+{"version":1,"requestID":"write-2","method":"session.execute","parameters":{"sessionID":"SESSION_ID","operation":"sql.update","sql":"UPDATE tasks SET status = ? WHERE id = ?","args":["done","TASK_ID"],"timeoutMs":10000}}
+```
+
+Supported write forms: `INSERT INTO table (columns) VALUES (?, ...)`, `UPDATE table SET column = ?, ... WHERE condition`, and `DELETE FROM table WHERE condition`. Operations are `sql.insert`, `sql.update`, `sql.delete`. Table names must be unqualified and execute only in the approved database; UPDATE/DELETE require WHERE. Only InnoDB base tables are accepted. Cross-database target names, multi-statement batches, routines and bulk INSERT forms are not exposed. Normal server triggers and constraints may have server-defined effects; database administrators and schema definitions are trusted.
+
+Each successful write commits once and returns `affectedRows`. Failed statements roll back; there are no automatic retries. A failed COMMIT or unconfirmed rollback returns `write_outcome_unknown_do_not_retry`; a lost connection after submission also requires checking the outcome before retrying. Revocation cannot undo a committed operation.
+
+### Schema changes
+
+Use the already-approved write session's same `SESSION_ID`; **do not request another ALTER approval**. The initial write prompt warns about implicit commits and lack of rollback guarantees.
+
+```json
+{"version":1,"requestID":"ddl-1","method":"session.execute","parameters":{"sessionID":"SESSION_ID","operation":"sql.alter","sql":"ALTER TABLE tasks ADD COLUMN note VARCHAR(100) NULL","timeoutMs":60000}}
+```
+
+This implementation supports one ADD/MODIFY/DROP/RENAME COLUMN or ADD [UNIQUE]/DROP INDEX action per ALTER statement, on an unqualified base table in the approved database. Common numeric/text/date types are supported; defaults, generated expressions, foreign keys, engine changes, table moves and multiple actions are rejected. CREATE/DROP TABLE, TRUNCATE and other DDL are not yet exposed. DDL executes once without a transaction wrapper. Failure returns `ddl_outcome_unknown_do_not_retry`; inspect schema state before any manual retry. Cancellation cannot guarantee rollback.
+
+### Lifetime and limits
+
+Input frames are bounded to approximately 64 KiB, SQL to 32 KiB. Reads return at most 1000 rows / 1 MiB / 1024 columns; operation timeout defaults to 10 seconds and is capped at 60 seconds. Results contain columns/types/rows/rowCount/truncated; non-null values are strings. Oversized/interrupted read results are discarded. Fixed error codes exclude raw server diagnostics.
+
+Revoke with `session.revoke` on the same connection or `janus session revoke ID`. EOF, idle expiry, owner disconnection and device/account binding changes end inherited access. Read child sessions cannot call the unrestricted interactive query endpoint or use IDs from other connections. Monitoring does not renew idle time. Closing a stdio child does not disconnect the underlying owner or other interactive sessions. Revoke is accepted while busy; concurrent execution is rejected. Successful operations renew idle time. Session IDs alone confer no authority. If no connected owner is available, `mysql_connection_required` provides a connect command; there is no implicit authentication fallback. Older owners return `mysql_owner_upgrade_required` with reconnect guidance, without silently replacing running connections. Automated tests are separate from real native approval and database acceptance.

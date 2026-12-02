@@ -5,6 +5,7 @@ import (
     "encoding/binary"
     "net"
     "strconv"
+    "strings"
     "testing"
     "time"
 )
@@ -27,6 +28,8 @@ func TestNoPlaintextFallback(t *testing.T){
     host,port,_:=net.SplitHostPort(listener.Addr().String());number,_:=strconv.Atoi(port)
     ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second);defer cancel()
     db,err:=Open(ctx,Target{Host:host,Port:number,User:"fixture"},[]byte("synthetic-password"));if err==nil{db.Close();t.Fatal("plaintext server accepted")}
+    for _,want:=range []string{"MySQL handshake received", "does not support TLS", "authentication was not attempted"}{if !strings.Contains(err.Error(),want){t.Errorf("missing diagnostic %q: %v",want,err)}}
+    if strings.Contains(err.Error(),"synthetic-password")||strings.Contains(err.Error(),"fixture@"){t.Fatal("diagnostic exposed credential identity")}
     if n:=<-received;n!=0{t.Fatalf("sent %d bytes to server without TLS",n)}
 }
 

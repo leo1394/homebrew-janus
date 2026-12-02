@@ -67,7 +67,7 @@ type AgentMFATarget struct { Target string; Type string; InstanceName string }
 func (p Profile) IsMySQL() bool { return p.Platform=="database" && p.Type=="mysql" }
 
 // PlatformOrder is shared by device lists, selectors and completion candidates.
-func PlatformOrder(platform string)int{switch platform{case "terminal":return 0;case "a2x":return 1;case "database":return 2;default:return 3}}
+func PlatformOrder(platform string)int{switch platform{case "terminal":return 0;case "a2x":return 1;case "database":return 2;case "android":return 3;case "ios":return 4;default:return 5}}
 
 // AgentInstance is an SSH-authenticated discovery snapshot, not MFA authorization.
 type AgentInstance struct {

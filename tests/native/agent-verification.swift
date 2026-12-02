@@ -44,3 +44,40 @@ for chinese in [true, false] {
     }
 }
 print("Bilingual named instance labels and default omission: PASS")
+
+// Disabled AppKit accent buttons may recolor titles. Exercise our actual title
+// drawing against a dark background for both locales and enabled states.
+for chinese in [true, false] {
+    for complete in [false, true] {
+        let (dialog, field) = makeAgentVerificationDialog(target: "owner@example.com:22", kind: "pi", chinese: chinese)
+        dialog.window.appearance = NSAppearance(named: .darkAqua)
+        field.accept(complete ? "123456" : "123", at: 0)
+        assert(dialog.verify.isEnabled == complete)
+        let cell = dialog.verify.cell as! AgentVerifyButtonCell
+        let image = NSImage(size: NSSize(width: 116, height: 32))
+        image.lockFocus()
+        NSColor(calibratedRed: 0.05, green: 0.15, blue: 0.35, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: 116, height: 32).fill()
+        let title = NSAttributedString(string: dialog.verify.title, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.blue])
+        _ = cell.drawTitle(title, withFrame: NSRect(x: 30, y: 8, width: 70, height: 18), in: dialog.verify)
+        image.unlockFocus()
+        let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
+        var whitePixels = 0
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), color.redComponent > 0.9, color.greenComponent > 0.9, color.blueComponent > 0.9 { whitePixels += 1 }
+            }
+        }
+        assert(whitePixels > 10)
+    }
+}
+print("Dark-background white title rendering, both locales and enabled states: PASS")
+
+for kind in ["codex", "kimi", "kimi-cli", "opencode"] {
+    assert(agentVerificationIcon(kind).isValid)
+    assert(agentVerificationIcon(kind, dark: true).isValid)
+    assert(agentVerificationIcon(kind).tiffRepresentation != agentVerificationIcon(kind, dark: true).tiffRepresentation)
+}
+assert(agentVerificationIcon("codex").tiffRepresentation == agentVerificationIcon("chatgpt").tiffRepresentation)
+assert(agentVerificationIcon("codex", dark: true).tiffRepresentation == agentVerificationIcon("chatgpt", dark: true).tiffRepresentation)
+print("Official theme variants and Codex ChatGPT mapping: PASS")

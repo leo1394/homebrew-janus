@@ -67,11 +67,10 @@ func(r Runtime)Ensure(ctx context.Context,p janus.Profile,a store.Account,pendin
     cmd:=exec.Command(executable,"__mysql-owner");cmd.Stdin=bytes.NewReader(input);cmd.Stderr=os.Stderr;cmd.SysProcAttr=&syscall.SysProcAttr{Setsid:true}
     ready,err:=cmd.StdoutPipe();if err!=nil{return "",err}
     if err:=cmd.Start();err!=nil{return "",err}
-    done:=make(chan error,1);go func(){done<-cmd.Wait()}()
-    result:=make(chan string,1);go func(){scanner:=bufio.NewScanner(ready);if scanner.Scan(){result<-scanner.Text()}else{result<-""}}()
+    result:=make(chan string,1);go func(){scanner:=bufio.NewScanner(ready);if scanner.Scan(){result<-scanner.Text()}else{result<-""};_ = cmd.Wait()}()
     select{
     case line:=<-result:
-        if line!="ready"{_ = cmd.Process.Kill();return "",errors.New("database approval or connection failed; device was not registered")}
+        if line!="ready"{_ = cmd.Process.Kill();return "",parseStartupFailure(line,Target{Host:p.Host,Port:p.Port,User:p.User,Database:p.Database},pending)}
         return path,nil
     case <-ctx.Done():_ = cmd.Process.Kill();return "",ctx.Err()
     case <-time.After(210*time.Second):_ = cmd.Process.Kill();return "",errors.New("database approval timed out")

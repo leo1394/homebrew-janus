@@ -10,6 +10,7 @@ import (
     "testing"
 
     "github.com/leo1394/homebrew-janus/internal/store"
+    "github.com/leo1394/homebrew-janus/internal/a2x"
 )
 
 func TestDesktopBridgeConversation(t *testing.T){
@@ -64,4 +65,43 @@ func TestBridgePrincipalAndLastSessionCompatibility(t *testing.T){
         data,err:=os.ReadFile(filepath.Join(s.Root,"devices.json"));if err!=nil{t.Fatal(err)}
         if bytes.Contains(data,[]byte("principal"))||bytes.Contains(data,[]byte("workspaceIsolation")){t.Fatal("connection identity entered registry")}
     }
+}
+
+func TestManagedBridgeMetadataAndViewerBoundary(t *testing.T){
+    s:=store.Store{Root:filepath.Join(t.TempDir(),"registry")};p,_,err:=s.AddAgent("owner","example.com",7263,"stdio");if err!=nil{t.Fatal(err)}
+    r:=&agentFake{mfa:true,multiplex:true}
+    cmd:=bridgeCommand(s,r);cmd.SetArgs([]string{p.ID});cmd.SetIn(strings.NewReader(`{"id":"open","method":"terminal.open","params":{"sessionId":"s1","mode":"view","cols":80,"rows":24}}
+{"id":"input","method":"terminal.input","params":{"sessionId":"s1","attachmentId":"fixture-attachment","epoch":2,"data":"eA=="}}
+{"id":"resize","method":"terminal.resize","params":{"sessionId":"s1","attachmentId":"fixture-attachment","epoch":2,"cols":120,"rows":30}}
+`))
+    var out bytes.Buffer;cmd.SetOut(&out);if err:=cmd.Execute();err!=nil{t.Fatal(err)}
+    dec:=json.NewDecoder(&out);var ready map[string]any;dec.Decode(&ready)
+    if ready["capabilities"].(map[string]any)["terminalMultiplex"].(map[string]any)["version"]!=float64(1)||len(ready["bridgeMethods"].([]any))==0{t.Fatal(ready)}
+    for _,id:=range []string{"open","input","resize"}{var reply map[string]any;if err:=dec.Decode(&reply);err!=nil{t.Fatal(err)};if reply["id"]!=id{t.Fatal(reply)};if id!="open"&&reply["error"]==nil{t.Fatal("viewer operation accepted")}}
+    r.mu.Lock();defer r.mu.Unlock();for _,method:=range r.methods{if method=="terminal.input"||method=="terminal.resize"{t.Fatal("viewer operation sent remotely")}};if r.prompts!=1{t.Fatal("MFA repeated")}
+}
+
+func TestManagedBridgeImportRequiresAdvertisedMethod(t *testing.T){
+    for _,allowed:=range []bool{false,true}{
+        s:=store.Store{Root:filepath.Join(t.TempDir(),"registry")};p,_,err:=s.AddAgent("owner","example.com",7263,"stdio");if err!=nil{t.Fatal(err)}
+        r:=&agentFake{mfa:true};if allowed{r.advertised=[]string{"session.discover","session.import"}}
+        cmd:=bridgeCommand(s,r);cmd.SetArgs([]string{p.ID});cmd.SetIn(strings.NewReader(`{"id":"discover","method":"session.discover","params":{}}
+{"id":"import","method":"session.import","params":{"candidateId":"candidate-one","path":"/must-not-forward"}}
+`));var out bytes.Buffer;cmd.SetOut(&out);if err:=cmd.Execute();err!=nil{t.Fatal(err)}
+        r.mu.Lock();seen:=false;for i,method:=range r.methods{if method=="session.import"{seen=true;if strings.Contains(string(r.params[i]),"path")||!strings.Contains(string(r.params[i]),"candidate-one"){t.Fatal("unsafe import params")}}};r.mu.Unlock()
+        if seen!=allowed||r.prompts!=1{t.Fatal(seen,allowed,r.prompts)}
+    }
+}
+
+func TestBridgeControlEventPreservesRunIdentity(t *testing.T){
+    for _,controller:=range []string{"owner",""}{
+        event:=bridgeTerminalEvent(a2x.TerminalEvent{ControlChanged:true,SessionID:"session",RunID:"run",Epoch:7,ControllerAttachmentID:controller})
+        if event["event"]!="terminal.control.changed"||event["runId"]!="run"||event["epoch"]!=uint64(7)||event["sessionId"]!="session"{t.Fatal(event)}
+        if controller==""{if event["controllerAttachmentId"]!=nil{t.Fatal("released controller must be null")}}else if event["controllerAttachmentId"]!=controller{t.Fatal(event)}
+    }
+}
+
+func TestBridgeResizeFramePreservesGeometry(t *testing.T){
+    event:=bridgeTerminalEvent(a2x.TerminalEvent{SessionID:"s",RunID:"r",Seq:4,Cols:120,Rows:40})
+    if event["event"]!="terminal.data"||event["data"]!=""||event["cols"]!=120||event["rows"]!=40||event["seq"]!=uint64(4){t.Fatal(event)}
 }

@@ -1,0 +1,172 @@
+package cli
+
+import (
+    "context"
+    "errors"
+    "fmt"
+    "io"
+    "net"
+    "os"
+    "regexp"
+    "strings"
+    "unicode"
+
+    "github.com/leo1394/homebrew-janus/internal/terminal"
+    "github.com/spf13/cobra"
+)
+
+type commandFailure struct{path string;cause error}
+func(e *commandFailure)Error()string{return e.cause.Error()}
+func(e *commandFailure)Unwrap()error{return e.cause}
+func commandError(path string,err error)error{if err==nil{return nil};return &commandFailure{path,err}}
+type failureDiagnostic struct{title,stage string;details,actions []string;canceled bool}
+
+// ReportError is the human CLI boundary. Protocol payloads and already-rendered
+// reports keep their original contracts; classification never retries an action.
+func ReportError(cmd *cobra.Command,err error){
+    if err==nil||ErrorAlreadyReported(err){return}
+    out:=io.Writer(os.Stderr);path:="janus"
+    if cmd!=nil{out=cmd.ErrOrStderr();path=cmd.CommandPath()}
+    var contextual *commandFailure;if errors.As(err,&contextual){path=contextual.path}
+    if renderUnknownCommand(out,cmd,err){return}
+    diagnostic:=diagnoseFailure(path,err)
+    if diagnostic.canceled{renderFailure(out,diagnostic);return}
+    if machineErrors(cmd){fmt.Fprintln(out,"Error:",err);fmt.Fprintln(out,"Run 'janus help' for usage.");return}
+    renderFailure(out,diagnostic)
+}
+func machineErrors(cmd *cobra.Command)bool{
+    if cmd==nil{return false};if cmd.Hidden{return true};if cmd.HasSubCommands(){return false}
+    if flag:=cmd.Flags().Lookup("json");flag!=nil&&flag.Value.String()=="true"{return true}
+    path:=cmd.CommandPath()
+    for _,prefix:=range []string{"janus bridge","janus session serve","janus browser host","janus agent a2x","janus agent acp","janus agent service","janus agent grant","janus agent tasks","janus agent delegated","janus session list","janus session close","janus session revoke"}{if path==prefix||strings.HasPrefix(path,prefix+" "){return true}}
+    if strings.HasPrefix(path,"janus agent "){switch cmd.Name(){case "info","status","send","grant","revoke","call":return true}}
+    return false
+}
+var diagnosticEscape=regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
+func diagnosticText(v string)string{
+    // Do not let remote diagnostics inject terminal controls or visual direction.
+    v=diagnosticEscape.ReplaceAllString(v,"")
+    return strings.Map(func(r rune)rune{if r=='\n'||r=='\t'{return r};if unicode.IsControl(r)||unicode.In(r,unicode.Cf){return -1};return r},v)
+}
+func renderFailure(out io.Writer,d failureDiagnostic){
+    style:=terminal.New(out)
+    fmt.Fprintln(out,style.Failure(d.title))
+    if d.canceled{return}
+    if d.stage==""{fmt.Fprintf(out,"\n  %s Failure point: not determined from this diagnostic\n",style.Pending("—"))}else{fmt.Fprintf(out,"\n  %s Failed at: %s\n",style.Failure("✘"),d.stage)}
+    if len(d.details)>0{fmt.Fprintln(out,"\nDetails:");for _,detail:=range d.details{for _,line:=range strings.Split(diagnosticText(detail),"\n"){if strings.TrimSpace(line)!=""{fmt.Fprintln(out,"  "+line)}}}}
+    if len(d.actions)>0{fmt.Fprintln(out,"\n"+style.Warning("Next steps:"));for _,action:=range d.actions{if strings.HasPrefix(action,"janus "){fmt.Fprintln(out,"  "+style.Identifier(action))}else{fmt.Fprintln(out,"  "+action)}}}
+}
+func diagnoseFailure(path string,err error)failureDiagnostic{
+    text:=diagnosticText(err.Error());lower:=strings.ToLower(text)
+    help:=path+" --help"
+    d:=failureDiagnostic{title:"Command failed: "+path+".",details:[]string{text}}
+    set:=func(title,stage string,actions ...string)failureDiagnostic{d.title=title;d.stage=stage;d.actions=actions;return d}
+    for code,advice:=range map[string]string{
+        "APPROVAL_TIMEOUT":"Retry when ready and complete the native verification before it expires.",
+        "APPROVAL_NOT_COMPLETED":"Retry and complete the native system prompt. This result does not distinguish cancellation, denial or an unavailable prompt.",
+        "OPERATION_CANCELLED":"Retry only when ready to complete the native verification.",
+        "CALLER_VALIDATION_FAILED":"Rebuild or reinstall the CLI and native helper together; keep signature verification enabled.",
+        "KEYCHAIN_OPEN_FAILED":"Check that the login Keychain is available and unlocked, then retry.",
+        "KEYCHAIN_LOOKUP_FAILED":"Check the saved account and login Keychain before retrying; do not delete device records to work around this error.",
+        "KEYCHAIN_DELETE_FAILED":"The credential could not be deleted. Check Keychain availability and retry removal after resolving the reported macOS status.",
+        "KEYCHAIN_READ_FAILED":"Check Keychain availability and native authorization, then retry.",
+        "KEYCHAIN_SAVE_FAILED":"Check Keychain availability before retrying the save operation.",
+        "CREDENTIAL_CHANNEL_FAILED":"Verify the CLI and native helper installation before retrying; do not pass passwords through shell arguments.",
+        "NATIVE_CREDENTIAL_FAILED":"The helper did not provide a more specific reason. Verify the CLI/helper installation and retry with the native prompt visible.",
+    }{if strings.Contains(text,"["+code+"]"){return set("Credential operation failed.","Native credential operation",advice)}}
+    switch{
+    case strings.Contains(lower,"unknown command"),strings.Contains(lower,"unknown flag"),strings.Contains(lower,"unknown shorthand flag"),strings.Contains(lower,"required flag"),strings.HasPrefix(lower,"accepts "),strings.HasPrefix(lower,"requires at least "),strings.HasPrefix(lower,"expected user@host"),strings.HasPrefix(lower,"use janus "),strings.HasPrefix(lower,"--"),strings.Contains(lower,"invalid agent type"),strings.Contains(lower,"invalid agent transport"),strings.Contains(lower,"instance must match"),strings.Contains(lower,"browser must be"),strings.Contains(lower,"idle timeout must be"),strings.Contains(lower,"port must be"),strings.Contains(lower,"invalid mysql tls"),strings.HasPrefix(lower,"expected janus "):
+        var details []string;for _,line:=range strings.Split(text,"\n"){if !strings.HasPrefix(strings.TrimSpace(line),"Run 'janus help "){details=append(details,line)}};d.details=[]string{strings.Join(details,"\n")}
+        return set("Command could not be started.","Command arguments","Correct the argument or option shown above. View this command's syntax:",help)
+    case explicitCancellation(lower):
+        d.title="Failed: "+strings.Join(strings.Fields(text)," ");d.canceled=true;return d
+    case strings.Contains(lower,"mfa entry cancelled or unavailable"),strings.Contains(lower,"authorization was not completed"):
+        return set("Authentication was not completed.","Native verification","Retry with the native verification window visible. Cancellation and an unavailable prompt cannot be distinguished from this error.")
+    case strings.Contains(lower,"keychain helper is missing"),strings.Contains(lower,"keychain helper is unavailable"):
+        return set("Native helper is unavailable.","Local installation","Rebuild or reinstall Janus with its matching signed native helper; do not bypass caller verification.")
+    case strings.Contains(lower,"unknown device"),strings.Contains(lower,"unknown target"),strings.Contains(lower,"device id or name not found"),strings.Contains(lower,"no matching devices"):
+        return set("Device lookup failed.","Saved device lookup","Check the saved IDs and names, then retry with an exact match:","janus devices")
+    case strings.Contains(lower,"ambiguous name"),strings.Contains(lower,"device name is ambiguous"):
+        return set("More than one saved target matches.","Target selection","Use a full device or account ID instead of the ambiguous name:","janus devices","janus credential")
+    case strings.Contains(lower,"name already exists"):
+        return set("Rename failed: that name is already in use.","Unique name check","Choose another name. Names are compared without case sensitivity:","janus devices","janus credential")
+    case strings.Contains(lower,"device no longer exists"),strings.Contains(lower,"device was removed"),strings.Contains(lower,"selection no longer exists"):
+        return set("The selected device is no longer available.","Saved device lookup","Refresh the saved device list and select the intended device again:","janus devices")
+    case strings.Contains(lower,"invalid device registry"),strings.Contains(lower,"unsupported device registry"),strings.Contains(lower,"trailing registry content"),strings.Contains(lower,"duplicate or empty device identity"):
+        return set("The saved device registry could not be read safely.","Registry validation","Preserve the registry for diagnosis. Verify the installed Janus version and restore a known-good backup if available; do not delete the registry as a connection workaround.")
+    case strings.Contains(lower,"no saved devices or accounts"):
+        return set("Nothing to remove.","Saved target lookup","Check the current device and account lists:","janus devices","janus credential")
+    case strings.Contains(lower,"no ssh terminal devices"),strings.Contains(lower,"no ssh devices"):
+        return set("No saved SSH terminal is available.","Target selection","Register an SSH terminal first:","janus spawn --help")
+    case strings.Contains(lower,"selector")&&(strings.Contains(lower,"non-interactive")||strings.Contains(lower,"not a terminal")):
+        return set("Interactive selection is unavailable.","Target selection","Run in an interactive terminal, or supply an explicit ID/name as described below:",help)
+    case strings.Contains(lower,"account not found"),strings.Contains(lower,"unknown account"),strings.Contains(lower,"no eligible"):
+        return set("Account lookup failed.","Eligible account lookup","Check saved accounts and use an eligible account ID for this operation:","janus credential",help)
+    case strings.Contains(lower,"device id or name must refer"),strings.Contains(lower,"device must be an a2x"),strings.Contains(lower,"device is not an a2x"),strings.Contains(lower,"a2x device required"),strings.Contains(lower,"require a mysql device"):
+        return set("The selected device has an incompatible type.","Device type check","Check PLATFORM and TYPE, then select a device supported by this command:","janus devices",help)
+    case strings.Contains(lower,"instance discovery failed"):
+        return set("Agent instance discovery failed.","Agenux discovery over SSH","Check SSH connectivity and whether Agenux discovery is deployed on this host.","If the instance name is known, use --instance with that exact name. A new SSH connection may be needed after installing a subsystem.","janus spawn agent --help")
+    case strings.Contains(lower,"no accessible agent instances"):
+        return set("No accessible Agent instance was returned.","Agenux instance discovery","Ask the host administrator to verify instance availability and this SSH user's access. Do not change the saved identity to bypass access checks.")
+    case strings.Contains(lower,"identity changed"),strings.Contains(lower,"identity differs"),strings.Contains(lower,"instance name does not match"),strings.Contains(lower,"differs from saved binding"),strings.Contains(lower,"named device type changed"),strings.Contains(text,"EXTERNAL_IDENTITY_MISMATCH"):
+        return set("Agent identity verification failed.","Saved identity or external binding","Verify the selected instance and its identity with the owner before reconnecting. Do not automatically overwrite or remove the saved binding.")
+    case strings.Contains(text,"STALE_CONTROL"),strings.Contains(text,"READ_ONLY_ATTACHMENT"),strings.Contains(lower,"terminal already attached"),strings.Contains(lower,"controlled by another terminal"):
+        return set("Terminal control is unavailable.","Session control ownership","Refresh or reconnect to check the current controller. Use an explicit takeover only if you intend to transfer control; otherwise select another session.")
+    case strings.Contains(text,"TOOL_CATALOG_MISMATCH"):
+        return set("Control transfer was rejected.","Local tool compatibility","Use clients with the same explicit tool catalog. Do not silently broaden tool access to force a takeover.")
+    case strings.Contains(text,"IN_FLIGHT"):
+        return set("Control transfer is blocked by an in-flight operation.","Active tool call","Wait for the active call to finish, then explicitly request control again. Do not resubmit the task.")
+    case strings.Contains(text,"HISTORY_SOURCE_DELETED"):
+        return set("The history source was previously deleted.","Import tombstone check","Use another eligible source if needed. Do not remove the tombstone or automatically reimport this source.")
+    case strings.Contains(text,"IMPORT_UNSUPPORTED"):
+        return set("This history format cannot be imported.","History format validation","Check the supported import formats and source contents. Keep the original history intact; do not retry by discarding unsupported content.")
+    case strings.Contains(text,"OUTPUT_RUN_MISMATCH"):
+        return set("The saved output cursor belongs to a different run.","Terminal replay","Reconnect without the old replay cursor. Do not reuse sequence numbers from a previous run.")
+    case strings.Contains(lower,"server does not advertise"),strings.Contains(lower,"does not support native agent terminal"),strings.Contains(lower,"no native terminal"):
+        return set("The Agent does not provide the requested capability.","Server capability check","Check the instance's advertised capabilities and compatible Agenux version. Use a supported operation instead; a machine-only Agent cannot provide a native terminal.")
+    case strings.Contains(lower,"stale ssh control socket"):
+        return set("The SSH reuse socket is stale.","SSH master reuse","Stop reuse for this device with janus disconnect, then reconnect. Existing sessions are preserved by disconnect.","janus disconnect --help")
+    case strings.Contains(lower,"socket owner mismatch"),strings.Contains(lower,"control path is not a socket"),strings.Contains(lower,"unsafe"),strings.Contains(lower,"insecure"):
+        return set("A local security check failed.","Local ownership or permissions","Inspect the reported path and its ownership/permissions. Do not use sudo, broad permissions or an unverified socket to bypass this check.")
+    case strings.Contains(lower,"ssh master creation failed"),strings.Contains(lower,"ssh master did not become ready"),strings.Contains(lower,"ssh session failed"):
+        return set("SSH connection failed.","SSH transport","Review the SSH diagnostic above and check the target, port, network and native authentication prompt.","A local master check alone does not prove the remote host is responsive. The cause is not determined by an exit status alone.")
+    case strings.Contains(lower,"browser host is not registered"),strings.Contains(lower,"invalid browser registration"):
+        return set("Browser native communication is not ready.","Browser registration","Inspect the actual registration, then register the correct browser and extension ID:","janus browser list","janus browser install --help")
+    case strings.Contains(lower,"extension directory must be new"):
+        return set("Extension export failed.","Output directory creation","Choose a new directory. Do not delete an existing directory merely to overwrite the export.","janus browser export --help")
+    case strings.Contains(lower,"no cached profile"),strings.Contains(lower,"metadata not cached"),strings.Contains(lower,"database list not cached"):
+        return set("The requested profile is not cached.","Cached profile lookup","Refresh the selected device profile with --refresh; refresh may require native authentication.","janus profile --help")
+    case strings.Contains(lower,"no website accounts saved"):
+        return set("No website account is saved.","Account lookup","Add a website account using the native credential flow:","janus credential --help")
+    case strings.Contains(lower,"cannot open website in selected browser"):
+        return set("The website could not be opened.","Browser launch","Check that the selected browser is installed and the saved login URL is correct.","janus credential --help")
+    case strings.Contains(lower,"release check failed"):
+        return set("The release check failed.","Release metadata retrieval","Check network access and the reported HTTP status. A missing published release is also possible; do not treat this as an installed-version failure.")
+    case strings.HasPrefix(path,"janus upgrade")&&(strings.Contains(lower,"ownership")||strings.Contains(lower,"development build requires")):
+        return set("Automatic upgrade could not proceed.","Installation ownership or version","Use the installation's original package manager, or rebuild a development checkout. Do not overwrite an installation whose owner is unknown.")
+    case strings.HasPrefix(path,"janus upgrade")&&strings.Contains(lower,"path selects"):
+        return set("The upgraded version is not selected by PATH.","Active executable selection","Adjust PATH using the installation paths reported above, then check:","janus version")
+    case strings.HasPrefix(path,"janus upgrade")&&(strings.Contains(lower,"upgrade failed")||strings.Contains(lower,"post-upgrade")):
+        return set("Upgrade did not complete successfully.","Installation or post-upgrade verification","Inspect the installed version and the diagnostic before retrying; the installation may already have changed.","janus version")
+    case strings.Contains(lower,"database connection failed"):
+        return set("Database connection failed.","Database connection setup","Check the network, TLS configuration and native authentication prompt. This diagnostic does not identify which of those checks failed; do not disable TLS without confirming the cause.")
+    case strings.Contains(lower,"checksum"),strings.Contains(lower,"signature"):
+        return set("Verification failed.","Integrity or signature verification","Use a matching, verified release or rebuild the signed CLI and helper together. Do not disable integrity checks.")
+    case errors.Is(err,io.EOF):
+        return set("The connection closed before the operation completed.","Connection I/O","Check the remote service and connection status. Reconnect if needed; inspect task/query state before resubmitting an operation.")
+    case errors.Is(err,context.DeadlineExceeded):
+        return set("The operation timed out.","Operation deadline","Check service responsiveness and the native approval window, if one was requested. Verify the operation's outcome before retrying.")
+    }
+    var network net.Error;if errors.As(err,&network){return set("Network operation failed.","Network transport","Check the reported host, port and network route. A transport error does not establish whether authentication or a submitted operation succeeded.")}
+    var file *os.PathError;if errors.As(err,&file){return set("Local file operation failed.","Local file access","Check the reported path, existence and access permissions. Do not delete or change ownership of unrelated files.")}
+    // Keep unknown diagnostics intact, but do not invent a cause or a retry.
+    d.actions=[]string{"The reported diagnostic does not establish a more specific cause. Check the detail above before retrying; do not automatically repeat a submitted operation."}
+    return d
+}
+
+func explicitCancellation(message string)bool{
+    switch message{
+    case "device selection cancelled","device selection canceled","credential selection cancelled","credential selection canceled","account selection cancelled","account selection canceled","terminal selection cancelled","terminal selection canceled","session selection cancelled","session selection canceled","instance selection cancelled","instance selection canceled","session operation cancelled","session operation canceled","operation cancelled","operation canceled","context canceled":return true
+    }
+    return false
+}

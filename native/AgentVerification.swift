@@ -70,8 +70,8 @@ func agentDisplayName(_ kind: String, chinese: Bool) -> String {
     }
 }
 
-func agentVerificationIcon(_ kind: String) -> NSImage {
-    let key: String
+func agentVerificationIcon(_ kind: String, dark: Bool = false) -> NSImage {
+    var key: String
     switch kind {
     case "codex": key = "chatgpt"
     case "claude", "claude-code": key = "claude"
@@ -79,8 +79,45 @@ func agentVerificationIcon(_ kind: String) -> NSImage {
     case "pi", "pi-agent": key = "pi"
     default: key = kind
     }
+    if dark && agentIconData[key + "-dark"] != nil { key += "-dark" }
     if let encoded = agentIconData[key], let data = Data(base64Encoded: encoded), let image = NSImage(data: data) { return image }
     return NSImage(systemSymbolName: "person.crop.square.badge.sparkles", accessibilityDescription: "Agent") ?? NSImage(systemSymbolName: "brain", accessibilityDescription: "Agent")!
+}
+
+// Official wordmark variants keep all letters visible across appearance changes.
+final class AgentBrandImageView: NSImageView {
+    var kind = "" { didSet { updateBrandImage() } }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBrandImage()
+    }
+    private func updateBrandImage() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        image = agentVerificationIcon(kind, dark: dark)
+        imageScaling = kind == "opencode" ? .scaleProportionallyDown : .scaleProportionallyUpOrDown
+        if kind == "opencode" {
+            image?.size = NSSize(width: 117, height: 21)
+            imageScaling = .scaleProportionallyDown
+        }
+    }
+}
+
+// AppKit dims disabled accent-button titles even with contentTintColor set.
+// Keep the blue confirmation affordance and white title in both states.
+// The native cell retains its disabled behavior and keyboard handling.
+final class AgentVerifyButtonCell: NSButtonCell {
+    override func drawBezel(withFrame frame: NSRect, in controlView: NSView) {
+        let blue = NSColor.systemBlue
+        (isEnabled && isHighlighted ? blue.blended(withFraction: 0.15, of: .black) ?? blue : blue).setFill()
+        NSBezierPath(roundedRect: frame.insetBy(dx: 0, dy: 4), xRadius: 6, yRadius: 6).fill()
+    }
+
+    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+        let readable = NSMutableAttributedString(attributedString: title)
+        readable.addAttribute(.foregroundColor, value: NSColor.white, range: NSRange(location: 0, length: readable.length))
+        readable.draw(in: frame)
+        return frame
+    }
 }
 
 // Native controls and semantic colors follow the SSH password approval window.
@@ -120,9 +157,9 @@ final class AgentVerificationDialog: NSObject {
         arrow.image = NSImage(systemSymbolName: "arrow.right", accessibilityDescription: chinese ? "验证" : "Verifies")
         arrow.contentTintColor = .secondaryLabelColor
         content.addSubview(arrow)
-        let agent = NSImageView(frame: NSRect(x: 166, y: 260, width: 132, height: 48))
-        agent.image = agentVerificationIcon(kind)
+        let agent = AgentBrandImageView(frame: NSRect(x: 166, y: 260, width: 132, height: 48))
         agent.imageScaling = .scaleProportionallyUpOrDown
+        agent.kind = kind
         agent.setAccessibilityLabel(agentDisplayName(kind, chinese: chinese))
         content.addSubview(agent)
         label(window.title, y: 218, height: 26, font: .systemFont(ofSize: 18, weight: .semibold))
@@ -136,6 +173,7 @@ final class AgentVerificationDialog: NSObject {
         field.frame.origin = NSPoint(x: 58, y: 61)
         content.addSubview(field)
         verify.frame = NSRect(x: 186, y: 18, width: 116, height: 32)
+        verify.cell = AgentVerifyButtonCell(textCell: verify.title)
         verify.bezelStyle = .rounded
         verify.bezelColor = .systemBlue
         verify.contentTintColor = .white

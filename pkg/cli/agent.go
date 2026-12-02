@@ -44,19 +44,18 @@ func connectAgentFlow(cmd *cobra.Command,s store.Store,r janus.SSHRuntime,p janu
     if isTTY && !client.Capabilities().Terminal{return errors.New("server does not support native agent terminal UI; upgrade Agenux (non-TTY task.send remains available)")}
     session:=""
     if !empty {
-        loading:=func(){};if isTTY{loading=startAgentLoading(ttyOut)}
-        listing,stop:=context.WithTimeout(cmd.Context(),30*time.Second);sessions,err:=client.Sessions(listing);stop();loading();if err!=nil{return err}
+        listing,stop:=context.WithTimeout(cmd.Context(),30*time.Second);sessions,err:=client.Sessions(listing);stop();if err!=nil{return err}
         session,err=chooseAgentSession(sessions,p.LastSession,func(candidates []selector.Candidate)(selector.Candidate,bool,error){
             return selector.SelectOne(cmd.Context(),os.Stdin,cmd.ErrOrStderr(),selector.Prompt{Title:"Select agent session"},candidates)
-        })
+        },client.Multiplex())
         if err!=nil{return err}
     }
     // Selection time is not part of the remote request deadline.
-    loading:=func(){};if isTTY{loading=startAgentLoading(ttyOut)}
+    loading:=func(){};if isTTY{loading=startAgentLoading(ttyOut)};defer loading()
     opened,stop:=context.WithTimeout(cmd.Context(),30*time.Second)
-    session,err=client.Open(opened,session);stop();loading();if err!=nil{return err}
+    session,err=client.Open(opened,session);stop();if err!=nil{return err}
     if err:=s.SetSession(p.ID,session);err!=nil{return err}
-    if isTTY{return runAgentTerminal(cmd.Context(),client,ttyIn,ttyOut)}
+    if isTTY{return runAgentTerminal(cmd.Context(),client,ttyIn,ttyOut,loading)}
     fmt.Fprintf(cmd.ErrOrStderr(),"Agent session %s. Enter a message; /exit closes this client.\n",safeAgentText(session))
     scanner:=bufio.NewScanner(cmd.InOrStdin());scanner.Buffer(make([]byte,4096),1<<20)
     for scanner.Scan(){
@@ -172,24 +171,35 @@ func currentLastSession(sessions []a2x.Session,last string)string{
     for _,session:=range sessions{if session.ID==last{return last}};return ""
 }
 
-func chooseAgentSession(sessions []a2x.Session,last string,pick func([]selector.Candidate)(selector.Candidate,bool,error))(string,error){
+func chooseAgentSession(sessions []a2x.Session,last string,pick func([]selector.Candidate)(selector.Candidate,bool,error),multiplex ...bool)(string,error){
+    managed:=len(multiplex)>0&&multiplex[0]
     seen:=map[string]bool{}
     for _,session:=range sessions {
         if session.ID=="" || len(session.ID)>1024 || safeAgentText(session.ID)!=session.ID || strings.ContainsAny(session.ID,"\n\t") || seen[session.ID] {return "",errors.New("invalid server session ID")}
         seen[session.ID]=true
     }
     if len(sessions)==0{return "",nil}
-    if len(sessions)==1{return sessions[0].ID,nil}
+    if len(sessions)==1&&!sessions[0].IsTerminalAttached(){return sessions[0].ID,nil}
     last=currentLastSession(sessions,last)
+    candidate:=func(session a2x.Session)selector.Candidate{
+        row:=selector.Candidate{Name:agentSessionTitle(session),Path:session.ID}
+        if session.IsTerminalAttached()&&!managed{row.Disabled=true;row.Detail="In use — terminal already attached";row.DisabledReason="This session is controlled by another terminal. Choose another session or create a new one."}
+        if managed&&session.IsTerminalAttached(){row.Detail="In use — join as viewer; explicit takeover available"}
+        metadata:=strings.TrimSpace(safeAgentText(session.ProcessState+" "+session.Origin))
+        if metadata!=""{if row.Detail!=""{row.Detail+=" · "};row.Detail+=metadata}
+        return row
+    }
+    for _,session:=range sessions{if session.ID==last&&session.IsTerminalAttached(){last=""}}
     candidates:=[]selector.Candidate{}
     // The picker initially focuses the first row; recency changes focus only.
-    for _,session:=range sessions{if session.ID==last{candidates=append(candidates,selector.Candidate{Name:agentSessionTitle(session),Path:session.ID})}}
+    for _,session:=range sessions{if session.ID==last{candidates=append(candidates,candidate(session))}}
     candidates=append(candidates,selector.Candidate{Name:"New session",Path:""})
-    for _,session:=range sessions{if session.ID!=last{candidates=append(candidates,selector.Candidate{Name:agentSessionTitle(session),Path:session.ID})}}
+    for _,session:=range sessions{if session.ID!=last{candidates=append(candidates,candidate(session))}}
     selected,ok,err:=pick(candidates)
     if err!=nil{return "",fmt.Errorf("session selector: %w; use --empty to create a session",err)}
     if !ok{return "",errors.New("session selection cancelled")}
     if selected.Path!=""&&!seen[selected.Path]{return "",errors.New("unknown selected session")}
+    for _,session:=range sessions{if session.ID==selected.Path&&session.IsTerminalAttached()&&!managed{return "",errors.New("session is controlled by another terminal")}}
     return selected.Path,nil
 }
 

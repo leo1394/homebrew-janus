@@ -2,6 +2,7 @@ package store
 
 import (
     "os"
+    "errors"
     "path/filepath"
     "testing"
     "strings"
@@ -20,6 +21,9 @@ func TestMySQLRegistrationAndAccountIsolation(t *testing.T){
     q,b,pending,err:=s.PrepareMySQL("reader","example.com",3306,"other","");if err!=nil||!pending||b.ID!=a.ID{t.Fatal("same account not reused",err)}
     q,err=s.RegisterMySQL(q,b);if err!=nil{t.Fatal(err)}
     if !sameCredential(p,q){t.Fatal("database account relation missing")}
+    var referenced *AccountReferencedError
+    err=s.RemoveAccount(a.ID,func(Account)error{t.Fatal("referenced credential deletion attempted");return nil})
+    if !errors.As(err,&referenced)||len(referenced.Devices)!=2||referenced.Devices[0].ID!=p.ID||referenced.Devices[1].ID!=q.ID{t.Fatal("reference list incomplete",err)}
     _,_,pending,err=s.PrepareMySQL("reader","example.com",3306,"analytics","");if err!=nil||pending{t.Fatal("existing device not found",err)}
     called:=false;if err:=s.Remove(p.ID,func(_ janus.Profile)error{called=true;return nil});err!=nil||called{t.Fatal("shared database credential removed",err)}
     accounts,err:=s.Accounts();if err!=nil||len(accounts)!=1{t.Fatal("account metadata lost",err)}

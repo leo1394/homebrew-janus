@@ -60,6 +60,7 @@ func agentMachineCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
         if operation=="send"{command.Flags().StringVar(&contextID,"context-id","","Continue an explicit A2A context (never persisted locally)")}
         root.AddCommand(command)
     }
+    root.AddCommand(agentSessionCommand(s,r))
     addAgentServiceCommands(root,s,r)
     return root
 }

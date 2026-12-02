@@ -13,7 +13,7 @@ import (
 )
 func addAgentHTTPCommand(root *cobra.Command){
     var directory,file,address string
-    command:=&cobra.Command{Use:"a2a",Short:"Expose one delegated grant as local A2A 1.0 JSON-RPC/SSE.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{
+    command:=&cobra.Command{Use:"a2x",Short:"Expose one delegated grant as local A2A 1.0 JSON-RPC/SSE.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{
         credential,err:=agentservice.ReadCredential(file);if err!=nil{return err}
         ctx,cancel:=signal.NotifyContext(cmd.Context(),syscall.SIGINT,syscall.SIGTERM,syscall.SIGHUP);defer cancel()
         call:=func(ctx context.Context,method string,params json.RawMessage)(agentservice.Response,error){

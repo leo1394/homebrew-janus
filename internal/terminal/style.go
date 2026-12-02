@@ -17,7 +17,9 @@ const (
 	boldYellow                  = "\x1b[1;33m"
 	boldRed                     = "\x1b[1;31m"
 	boldGreen                   = "\x1b[1;32m"
+	boldGray                    = "\x1b[1;90m"
 	selectedRedBackground       = "\x1b[1;37;41m"
+	focusedGreenBackground      = "\x1b[1;97;42m"
 )
 
 type Style struct {
@@ -88,6 +90,14 @@ func (style Style) Failure(value string) string {
 
 func (style Style) Success(value string) string {
 	return style.wrap(boldGreen, value)
+}
+
+func (style Style) Pending(value string) string {
+	return style.wrap(boldGray, value)
+}
+
+func (style Style) Focus(value string) string {
+	return style.wrap(focusedGreenBackground, value)
 }
 
 func (style Style) Selection(value string, active bool) string {

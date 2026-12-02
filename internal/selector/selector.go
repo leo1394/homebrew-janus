@@ -223,6 +223,9 @@ func renderPicker(out io.Writer, state *pickerState, width int, height int) erro
 			}
 			line = clip(line, width)
 			line = style.Selection(line, index == state.cursor)
+		} else if index == state.cursor {
+			if candidate.Tag != "" { line += " · " + candidate.Tag }
+			line = style.Focus(clip(line, width))
 		} else {
 			line = renderUnselectedCandidateLine(style, line, candidate.Tag, width)
 			if candidate.ShowAvailability {

@@ -25,7 +25,8 @@ type ToolCall struct {
 type Content struct { Type string `json:"type"`; Text string `json:"text"` }
 type ToolResult struct { Content []Content `json:"content"` }
 type SharedTool struct { Tool; Call func(context.Context, ToolCall) (ToolResult,error) }
-type Session struct { Title string `json:"title,omitempty"`; Project string `json:"project,omitempty"`; ID string `json:"id"`; Name string `json:"name"` }
+type Session struct { ProcessState string `json:"processState,omitempty"`; AttachmentCount *int `json:"attachmentCount,omitempty"`; ControlAvailable *bool `json:"controlAvailable,omitempty"`; Origin string `json:"origin,omitempty"`; TerminalAttached *bool `json:"terminalAttached,omitempty"`; Title string `json:"title,omitempty"`; Project string `json:"project,omitempty"`; ID string `json:"id"`; Name string `json:"name"` }
+func(s Session) IsTerminalAttached()bool{return s.TerminalAttached!=nil&&*s.TerminalAttached}
 type Delta struct { Phase string `json:"phase,omitempty"`; SessionID string `json:"sessionId"`; Text string `json:"text"` }
 type rpcError struct { Code int `json:"code"`; Message string `json:"message"` }
 func(e *rpcError)Error()string{return fmt.Sprintf("A2X error %d: %s",e.Code,e.Message)}
@@ -52,7 +53,14 @@ type Client struct {
     delta func(Delta)
     slots chan struct{}
     capabilities Capabilities
+    terminalOpening bool
+    terminalReadyRuns map[string]bool
+    terminalReadyChanged chan struct{}
     terminal chan TerminalEvent
+    attachment TerminalAttachment
+    controlEpoch uint64
+    controllerID string
+    controlRunID string
 }
 // New shares only the supplied capabilities. It never discovers local tools.
 func New(stream io.ReadWriteCloser, tools []SharedTool, delta func(Delta)) (*Client,error) {
@@ -72,17 +80,24 @@ func (c *Client) write(m message) error {
     m.Version="2.0"
     return json.NewEncoder(c.stream).Encode(m)
 }
+// A2X frames are newline-delimited: EOF must not turn a partial write into a frame.
+func a2xLines(data []byte,atEOF bool)(int,[]byte,error){
+    for i,b:=range data{if b=='\n'{end:=i;if end>0&&data[end-1]=='\r'{end--};return i+1,data[:end],nil}}
+    if atEOF&&len(data)>0{return 0,nil,fmt.Errorf("truncated A2X JSON-RPC frame (bytes=%d; transport closed before newline)",len(data))}
+    return 0,nil,nil
+}
 func (c *Client) read() {
     var failure error=io.EOF
     defer func(){c.mu.Lock();c.err=failure;c.mu.Unlock();c.cancel();close(c.done);c.stream.Close()}()
-    scanner:=bufio.NewScanner(c.stream);scanner.Buffer(make([]byte,4096),4<<20)
+    scanner:=bufio.NewScanner(c.stream);scanner.Buffer(make([]byte,4096),4<<20);scanner.Split(a2xLines)
     for scanner.Scan() {
         var m message
-        if err:=json.Unmarshal(scanner.Bytes(),&m);err!=nil || m.Version!="2.0" { failure=errors.New("invalid A2X JSON-RPC frame");return }
+        if err:=json.Unmarshal(scanner.Bytes(),&m);err!=nil { offset:=int64(0);kind:="decode";var syntax *json.SyntaxError;var field *json.UnmarshalTypeError;if errors.As(err,&syntax){offset=syntax.Offset;kind="syntax"}else if errors.As(err,&field){offset=field.Offset;kind="field-type"};failure=fmt.Errorf("invalid A2X JSON-RPC frame (bytes=%d kind=%s offset=%d)",len(scanner.Bytes()),kind,offset);return }
+        if m.Version!="2.0"{failure=fmt.Errorf("invalid A2X JSON-RPC frame (bytes=%d kind=version)",len(scanner.Bytes()));return}
         if m.Method!="" {
             if len(m.ID)>0 {
                 select {case c.slots<-struct{}{}:go func(){defer func(){<-c.slots}();c.handle(m)}();default:failure=errors.New("too many concurrent server requests");return}
-            } else if m.Method=="terminal.data" || m.Method=="terminal.exit" {
+            } else if m.Method=="terminal.data" || m.Method=="terminal.exit" || m.Method=="terminal.control.changed" || m.Method=="terminal.ready" {
                 if err:=c.receiveTerminal(m);err!=nil{failure=err;return}
             } else if m.Method=="task.delta" {
                 var d Delta
@@ -151,7 +166,7 @@ func (c *Client) Open(ctx context.Context, id string) (string,error) {
     var result struct{SessionID string `json:"sessionId"`}
     if err:=c.Call(ctx,method,params,&result);err!=nil{return "",err}
     if result.SessionID=="" {return "",errors.New("server returned empty session ID")}
-    c.mu.Lock();c.session=result.SessionID;c.mu.Unlock();return result.SessionID,nil
+    c.mu.Lock();if c.session!=result.SessionID{c.attachment=TerminalAttachment{};c.controlEpoch=0;c.controllerID="";c.controlRunID=""};c.session=result.SessionID;c.mu.Unlock();return result.SessionID,nil
 }
 func (c *Client) Send(ctx context.Context,text string) (string,error) {
     c.mu.Lock();id:=c.session;c.mu.Unlock();if id==""{return "",errors.New("no active session")}
@@ -160,3 +175,5 @@ func (c *Client) Send(ctx context.Context,text string) (string,error) {
 }
 
 func (c *Client) Notify(method string,params any) error { data,err:=json.Marshal(params);if err!=nil{return err};return c.write(message{Method:method,Params:data}) }
+
+func(c *Client) ActiveSession()string{c.mu.Lock();defer c.mu.Unlock();return c.session}

@@ -18,13 +18,13 @@ type credentialRuntime struct{janus.SSHRuntime; recovered string}
 func(r *credentialRuntime)RecoverCredential(_ context.Context,p janus.Profile)error{r.recovered=p.ID;return nil}
 func TestCredentialRecoveryCommand(t *testing.T){
     s:=store.Store{Root:filepath.Join(t.TempDir(),"base")};p,_,err:=s.Add("alice","example.com",22);if err!=nil{t.Fatal(err)}
-    for _,args:=range [][]string{{"credential","--recover",p.Name},{"credential",p.Name},{"credential","--recover=false",p.Name},{"credential","--recover"},{"recover-credential",p.Name}}{
+    for _,args:=range [][]string{{"credential","--rotate",p.Name},{"credential",p.Name},{"credential","--rotate=false",p.Name},{"credential","--rotate"},{"recover-credential",p.Name},{"credential","--recover",p.Name},{"update",p.Name}}{
         r:=&credentialRuntime{};cmd,err:=New(Options{Store:s,Runtime:r});if err!=nil{t.Fatal(err)};var out bytes.Buffer;cmd.SetOut(&out);cmd.SetErr(&out);cmd.SetArgs(args);err=cmd.Execute()
-        valid:=len(args)==3&&args[1]=="--recover"
+        valid:=len(args)==3&&args[1]=="--rotate"
         if valid{if err!=nil||r.recovered!=p.ID{t.Fatal(args,err,r.recovered)}}else if err==nil||r.recovered!=""{t.Fatal("invalid recovery invoked",args,err)}
     }
-    out,err:=execute(t,s,"__complete","credential","--recover","ali");if err!=nil||!strings.Contains(out,p.Name){t.Fatal(out,err)}
-    out,err=execute(t,s,"credential","--help");if err!=nil||!strings.Contains(out,"--recover"){t.Fatal(out,err)}
+    out,err:=execute(t,s,"__complete","credential","--rotate","ali");if err!=nil||!strings.Contains(out,p.Name){t.Fatal(out,err)}
+    out,err=execute(t,s,"credential","--help");if err!=nil||!strings.Contains(out,"--rotate"){t.Fatal(out,err)}
 }
 
 func TestCredentialPickerEligibility(t *testing.T){
@@ -35,7 +35,7 @@ func TestCredentialPickerEligibility(t *testing.T){
         {ID:"other",Platform:"ios",Type:"usb"},
     }
     accounts:=[]store.Account{{ID:"linked",Provider:"mysql"},{ID:"free",Provider:"mysql"},{ID:"cli",Provider:"clobotics",Environment:"test"},{ID:"unknown",Provider:"future"}}
-    for operation,want:=range map[string][]string{"recover":{"ssh","ai","db","linked","free","cli"},"edit":{"linked","free","cli"},"remove":{"free","cli"}}{
+    for operation,want:=range map[string][]string{"rotate":{"ssh","ai","db","linked","free","cli"},"edit":{"linked","free","cli"},"remove":{"free","cli"}}{
         t.Run(operation,func(t *testing.T){
             target,err:=chooseCredentialTarget(rows,accounts,operation,func(candidates []selector.Candidate)(selector.Candidate,bool,error){
                 got:=[]string{};for _,c:=range candidates{got=append(got,c.Path);if c.Detail==""{t.Fatal("missing device type/account details")}}
@@ -50,10 +50,10 @@ func TestCredentialPickerEligibility(t *testing.T){
 
 func TestCredentialPickerCancellationAndFailures(t *testing.T){
     rows:=[]janus.Profile{{ID:"terminal:ssh",Name:"ssh"}}
-    _,err:=chooseCredentialTarget(nil,nil,"recover",func([]selector.Candidate)(selector.Candidate,bool,error){t.Fatal("empty picker invoked");return selector.Candidate{},false,nil})
+    _,err:=chooseCredentialTarget(nil,nil,"rotate",func([]selector.Candidate)(selector.Candidate,bool,error){t.Fatal("empty picker invoked");return selector.Candidate{},false,nil})
     if err==nil{t.Fatal("empty registry accepted")}
     for _,mode:=range []string{"cancel","error","invalid"}{
-        target,err:=chooseCredentialTarget(rows,nil,"recover",func([]selector.Candidate)(selector.Candidate,bool,error){
+        target,err:=chooseCredentialTarget(rows,nil,"rotate",func([]selector.Candidate)(selector.Candidate,bool,error){
             if mode=="error"{return selector.Candidate{},false,errors.New("not a terminal")}
             return selector.Candidate{Path:"unknown"},mode=="invalid",nil
         })
@@ -63,9 +63,9 @@ func TestCredentialPickerCancellationAndFailures(t *testing.T){
 
 func TestCredentialPickerSSHRecoveryUsesDeviceID(t *testing.T){
     s:=store.Store{Root:filepath.Join(t.TempDir(),"base")};p,_,err:=s.Add("alice","example.com",22);if err!=nil{t.Fatal(err)}
-    target,err:=chooseCredentialTarget([]janus.Profile{p},nil,"recover",func(c []selector.Candidate)(selector.Candidate,bool,error){return c[0],true,nil});if err!=nil{t.Fatal(err)}
+    target,err:=chooseCredentialTarget([]janus.Profile{p},nil,"rotate",func(c []selector.Candidate)(selector.Candidate,bool,error){return c[0],true,nil});if err!=nil{t.Fatal(err)}
     r:=&credentialRuntime{};cmd,err:=New(Options{Store:s,Runtime:r});if err!=nil{t.Fatal(err)}
-    cmd.SetArgs([]string{"credential","--recover",target});cmd.SetOut(&bytes.Buffer{});cmd.SetErr(&bytes.Buffer{})
+    cmd.SetArgs([]string{"credential","--rotate",target});cmd.SetOut(&bytes.Buffer{});cmd.SetErr(&bytes.Buffer{})
     if err:=cmd.Execute();err!=nil||r.recovered!=p.ID{t.Fatal(err,r.recovered)}
 }
 

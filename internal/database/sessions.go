@@ -27,6 +27,7 @@ type sqlSession struct {
     info SessionInfo
     conn *sql.Conn
     cancel context.CancelFunc
+    readOnly bool
     closed bool
 }
 
@@ -42,7 +43,9 @@ type Sessions struct {
 }
 
 func NewSessions(db *sql.DB,deviceID string)*Sessions{return &Sessions{db:db,deviceID:deviceID,accepting:true,sessions:map[string]*sqlSession{}}}
-func(s *Sessions)Open(ctx context.Context)(SessionInfo,error){
+func(s *Sessions)Open(ctx context.Context)(SessionInfo,error){return s.open(ctx,false)}
+func(s *Sessions)OpenRead(ctx context.Context)(SessionInfo,error){return s.open(ctx,true)}
+func(s *Sessions)open(ctx context.Context,readOnly bool)(SessionInfo,error){
     if s.authorize!=nil{if err:=s.authorize();err!=nil{return SessionInfo{},err}}
     if s.admit!=nil{if err:=s.admit();err!=nil{return SessionInfo{},err}}
     s.mu.Lock();defer s.mu.Unlock()
@@ -51,10 +54,10 @@ func(s *Sessions)Open(ctx context.Context)(SessionInfo,error){
     conn,err:=s.db.Conn(ctx);if err!=nil{return SessionInfo{},errors.New("cannot open database session")}
     var id [16]byte;if _,err:=rand.Read(id[:]);err!=nil{conn.Close();return SessionInfo{},err}
     info:=SessionInfo{ID:hex.EncodeToString(id[:]),DeviceID:s.deviceID,State:"active",LastUsed:time.Now()}
-    s.sessions[info.ID]=&sqlSession{info:info,conn:conn}
+    s.sessions[info.ID]=&sqlSession{info:info,conn:conn,readOnly:readOnly}
     return info,nil
 }
-func(s *Sessions)Disconnect(){s.mu.Lock();s.accepting=false;s.mu.Unlock()}
+func(s *Sessions)Disconnect(){s.mu.Lock();s.accepting=false;var ids []string;for id,v:=range s.sessions{if v.readOnly{ids=append(ids,id)}};s.mu.Unlock();for _,id:=range ids{_ = s.Close(id)}}
 func(s *Sessions)Accepting()bool{s.mu.Lock();defer s.mu.Unlock();return s.accepting}
 func(s *Sessions)List()[]SessionInfo{
     s.mu.Lock();rows:=make([]*sqlSession,0,len(s.sessions));for _,v:=range s.sessions{rows=append(rows,v)};s.mu.Unlock()
@@ -83,6 +86,7 @@ func(s *Sessions)Query(ctx context.Context,id,statement string)(Result,error){
     if len(statement)==0||len(statement)>256<<10{return Result{},errors.New("SQL statement is empty or too large")}
     s.mu.Lock();v:=s.sessions[id];s.mu.Unlock();if v==nil{return Result{},errors.New("unknown database session")}
     v.mu.Lock()
+    if v.readOnly{v.mu.Unlock();return Result{},errors.New("read_only_session")}
     if v.closed||v.cancel!=nil{v.mu.Unlock();return Result{},errors.New("database session is closed or busy")}
     request,cancel:=context.WithTimeout(ctx,60*time.Second);v.cancel=cancel;v.mu.Unlock()
     defer func(){cancel();v.mu.Lock();v.cancel=nil;v.info.LastUsed=time.Now();v.mu.Unlock()}()
@@ -101,4 +105,24 @@ func(s *Sessions)Query(ctx context.Context,id,statement string)(Result,error){
     }
     if err:=rows.Err();err!=nil{rows.Close();_ = s.Close(id);return Result{},errors.New("query interrupted; partial results discarded; statement was not retried")}
     return result,nil
+}
+
+// Read sessions inherit only the connected owner's read capability, never its
+// unrestricted interactive SQL method. Disconnect fences these sessions.
+func(s *Sessions)CheckRead(id string,touch bool)error{
+    if !s.Accepting(){return errors.New("mysql_connection_required")}
+    if s.authorize!=nil{if err:=s.authorize();err!=nil{return errors.New("authorization_ended")}}
+    if s.admit!=nil{if err:=s.admit();err!=nil{return errors.New("authorization_ended")}}
+    s.mu.Lock();v:=s.sessions[id];s.mu.Unlock();if v==nil{return errors.New("authorization_ended")}
+    v.mu.Lock();defer v.mu.Unlock();if v.closed||!v.readOnly{return errors.New("authorization_ended")};if touch{v.info.LastUsed=time.Now()};return nil
+}
+func(s *Sessions)Read(ctx context.Context,id,database,operation,table,statement string,args []any,maxRows,timeout int)(ReadResult,error){
+    if err:=s.CheckRead(id,false);err!=nil{return ReadResult{},err}
+    if operation!="sql.query"&&operation!="sql.inspect"||timeout<1||timeout>60000{return ReadResult{},errors.New("invalid_parameters")}
+    s.mu.Lock();v:=s.sessions[id];s.mu.Unlock();if v==nil{return ReadResult{},errors.New("authorization_ended")}
+    v.mu.Lock();if v.closed||v.cancel!=nil{v.mu.Unlock();return ReadResult{},errors.New("authorization_ended")}
+    request,cancel:=context.WithTimeout(ctx,time.Duration(timeout)*time.Millisecond);v.cancel=cancel;v.mu.Unlock()
+    result,err:=ReadSQL(request,v.conn,database,operation,table,statement,args,maxRows)
+    cancel();v.mu.Lock();v.cancel=nil;if err==nil{v.info.LastUsed=time.Now()};v.mu.Unlock()
+    if err==nil{err=s.CheckRead(id,false)};if err!=nil{return ReadResult{},err};return result,nil
 }

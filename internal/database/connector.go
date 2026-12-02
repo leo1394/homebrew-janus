@@ -12,6 +12,7 @@ import (
     "log"
     "net"
     "strconv"
+    "syscall"
     "time"
 
     mysql "github.com/go-sql-driver/mysql"
@@ -42,8 +43,26 @@ func Open(ctx context.Context,target Target,password []byte)(*sql.DB,error){
     // Idle connection state must not leak across interactive sessions. Each
     // session owns a dedicated connection until close; no cross-session reuse.
     db.SetMaxIdleConns(0);db.SetMaxOpenConns(8)
-    if err:=db.PingContext(ctx);err!=nil{db.Close();return nil,errors.New("database connection failed; check TLS, network and account authentication")}
+    if err:=db.PingContext(ctx);err!=nil{db.Close();return nil,connectionError(target,err)}
     return db,nil
+}
+
+// Report only classified facts, never raw driver messages (which may contain
+// account names or server-supplied content). TLS is never downgraded here.
+func connectionError(target Target,err error)error{
+    if errors.Is(err,mysql.ErrNoTLS){return &ConnectionError{Code:"tls_unsupported",Target:target}}
+    var unknownCA x509.UnknownAuthorityError;var hostname x509.HostnameError;var invalidCert x509.CertificateInvalidError
+    if errors.As(err,&unknownCA)||errors.As(err,&hostname)||errors.As(err,&invalidCert){return connectionFailure("database TLS certificate verification failed; check the certificate hostname, expiry and trust chain. Use the certificate's hostname and, for a private CA, provide --ca /path/to/ca.pem; do not disable TLS to bypass verification")}
+    var server *mysql.MySQLError
+    if errors.As(err,&server){switch server.Number{
+    case 1045,1698:return connectionFailure("database authentication rejected (MySQL error "+strconv.Itoa(int(server.Number))+"); check the account/password in the native approval window and ask the administrator to verify login permissions and authentication plugin")
+    case 1044:return connectionFailure("database access denied (MySQL error 1044); check the account's grants for the selected database")
+    case 1049:return connectionFailure("database does not exist (MySQL error 1049); check --database or omit it to connect without selecting a database")
+    };return connectionFailure("database server rejected the connection (MySQL error "+strconv.Itoa(int(server.Number))+"); ask the administrator to check the server configuration")}
+    if errors.Is(err,syscall.ECONNREFUSED){return connectionFailure("database TCP connection refused; check the host/port, MySQL listener and firewall")}
+    var dns *net.DNSError;if errors.As(err,&dns){return connectionFailure("database hostname resolution failed; check the hostname, DNS and VPN connection")}
+    var network net.Error;if errors.As(err,&network)&&network.Timeout(){return connectionFailure("database connection or handshake timed out; check network/VPN, firewall and server responsiveness")}
+    return connectionFailure("database connection failed; TLS/network/authentication cause could not be classified. Check server logs and connection settings; TLS was not automatically disabled")
 }
 
 func ValidateTarget(target Target)error{_,err:=targetRoots(target);return err}

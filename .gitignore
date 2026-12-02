@@ -7,3 +7,11 @@
 !/docs/cli-integration-ZH.md
 
 /signing.local.mk
+
+# Local live-acceptance harnesses contain environment-specific identities.
+/scripts/accept_*.py
+/scripts/test_accept_restart.py
+/pkg/cli/permission_acceptance_test.go
+/pkg/cli/tool_permission_acceptance_test.go
+/pkg/cli/replay_pressure_acceptance_test.go
+/pkg/cli/concurrent_takeover_acceptance_test.go

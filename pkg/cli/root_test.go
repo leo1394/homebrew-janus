@@ -55,7 +55,7 @@ func TestEmptyDevicesMessage(t *testing.T){
 
 func TestRemoveWithoutDeviceUsesSelection(t *testing.T){
     s:=store.Store{Root:filepath.Join(t.TempDir(),"absent")}
-    _,err:=execute(t,s,"remove");if err==nil||!strings.Contains(err.Error(),"no SSH devices"){t.Fatal("remove did not reach device selection",err)}
+    _,err:=execute(t,s,"remove");if err==nil||!strings.Contains(err.Error(),"no saved devices or accounts"){t.Fatal("remove did not reach device selection",err)}
 }
 
 func TestCompletionHiddenFromTopLevelHelp(t *testing.T){

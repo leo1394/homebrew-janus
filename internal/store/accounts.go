@@ -7,6 +7,7 @@ import (
     "errors"
     "strings"
     "regexp"
+    "net/url"
 
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
@@ -22,7 +23,9 @@ func CanonicalAccountID(id string)string{
     if len(id)==45&&strings.HasPrefix(id,"janusacc-")&&accountIDPattern.MatchString(id){return "janusacc-"+id[18:]};return id
 }
 func normalizeAccounts(doc *document){
-    for i:=range doc.Accounts{a:=&doc.Accounts[i];if a.CredentialID==""{a.CredentialID=a.ID};a.ID=CanonicalAccountID(a.ID)}
+    for i:=range doc.Accounts{a:=&doc.Accounts[i];if a.CredentialID==""{a.CredentialID=a.ID};a.ID=CanonicalAccountID(a.ID)
+        if a.Provider=="website"{origin,host,port,err:=WebsiteOrigin(a.LoginURL);if err==nil&&origin==a.WebsiteOrigin&&host==a.Host&&port==a.Port{a.LoginURL,_=WebsiteLoginURL(a.LoginURL)}}
+    }
     for i:=range doc.Profiles{doc.Profiles[i].AccountID=CanonicalAccountID(doc.Profiles[i].AccountID)}
 }
 func identityKey(id string)string{parts:=strings.SplitN(strings.TrimPrefix(id,"janusacc-"),":",2);return strings.ReplaceAll(parts[len(parts)-1],"-","")}
@@ -47,14 +50,22 @@ type Account struct {
     Revision int `json:"revision"`
     Environment string `json:"environment,omitempty"`
     CredentialID string `json:"credentialId,omitempty"`
+    LoginURL string `json:"loginUrl,omitempty"`
+    WebsiteOrigin string `json:"websiteOrigin,omitempty"`
+    WebsiteState string `json:"websiteState,omitempty"`
+    CandidateCredentialID string `json:"candidateCredentialId,omitempty"`
 }
 func validateAccounts(doc document)error{
     if len(doc.Accounts)>2000{return errors.New("account limit reached")}
     ids:=map[string]Account{};names:=map[string]bool{};all:=map[string]bool{}
     for _,p:=range doc.Profiles{k:=identityKey(p.ID);if all[k]{return errors.New("duplicate device/account ID")};all[k]=true}
     for _,a:=range doc.Accounts{
-        if (a.CredentialID!=""&&!accountIDPattern.MatchString(a.CredentialID))||!accountIDPattern.MatchString(a.ID)||(a.Provider!="mysql"&&a.Provider!="clobotics")||!hostPattern.MatchString(a.Host)||!userPattern.MatchString(a.User)||a.Port<1||a.Port>65535||a.Revision<1||strings.TrimSpace(a.Name)==""||len(a.Name)>800||strings.ContainsAny(a.Name,"\x00\r\n\t\x1b"){return errors.New("invalid account metadata")}
+        if (a.CredentialID!=""&&!accountIDPattern.MatchString(a.CredentialID))||!accountIDPattern.MatchString(a.ID)||(a.Provider!="mysql"&&a.Provider!="clobotics"&&a.Provider!="website")||!hostPattern.MatchString(a.Host)||!(a.Provider=="website"&&validWebsiteUser(a.User)||a.Provider!="website"&&userPattern.MatchString(a.User))||a.Port<1||a.Port>65535||a.Revision<1||strings.TrimSpace(a.Name)==""||len(a.Name)>800||strings.ContainsAny(a.Name,"\x00\r\n\t\x1b"){return errors.New("invalid account metadata")}
         if a.Provider=="clobotics"{if a.Host!="iam.clobotics.cn"||a.Port!=443||!ValidCLIEnvironment(a.Environment){return errors.New("invalid CLI provider binding")}}else if a.Environment!=""{return errors.New("environment on non-CLI provider account")}
+        if a.Provider=="website"{
+            u,urlErr:=url.Parse(a.LoginURL);if urlErr!=nil||u.RawQuery!=""||u.Fragment!=""||a.CandidateCredentialID!=""&&a.CandidateCredentialID==a.CredentialID{return errors.New("invalid website login metadata")}
+            origin,host,port,err:=WebsiteOrigin(a.LoginURL);if err!=nil||origin!=a.WebsiteOrigin||host!=a.Host||port!=a.Port||(a.WebsiteState!="unverified"&&a.WebsiteState!="user-confirmed")||a.CandidateCredentialID!=""&&!legacyAccountIDPattern.MatchString(a.CandidateCredentialID){return errors.New("invalid website account binding")}
+        }else if a.LoginURL!=""||a.WebsiteOrigin!=""||a.WebsiteState!=""||a.CandidateCredentialID!=""{return errors.New("website metadata on another provider")}
         k:=identityKey(a.ID);if all[k]{return errors.New("duplicate device/account ID")};all[k]=true
         if _,ok:=ids[a.ID];ok||names[strings.ToLower(a.Name)]{return errors.New("duplicate account identity")};ids[a.ID]=a;names[strings.ToLower(a.Name)]=true
     }
@@ -92,12 +103,23 @@ func(s Store)RegisterMySQL(p janus.Profile,a Account)(janus.Profile,error){
 
 func(s Store)ReplaceAccount(before,after Account)error{
     unlock,err:=s.Lock("registry");if err!=nil{return err};defer unlock();doc,err:=s.readDocument();if err!=nil{return err}
-    for i,a:=range doc.Accounts{if a.ID==before.ID{if a!=before||after.ID!=before.ID||after.Host!=before.Host||after.Port!=before.Port||after.User!=before.User||after.Provider!=before.Provider||after.Environment!=before.Environment||after.Revision!=before.Revision+1{return errors.New("account changed during verification")};doc.Accounts[i]=after;return s.saveDocument(doc)}}
+    for i,a:=range doc.Accounts{if a.ID==before.ID{if a!=before||after.ID!=before.ID||after.Host!=before.Host||after.Port!=before.Port||after.User!=before.User||after.Provider!=before.Provider||after.Environment!=before.Environment||after.LoginURL!=before.LoginURL||after.WebsiteOrigin!=before.WebsiteOrigin||after.Revision!=before.Revision+1{return errors.New("account changed during verification")};doc.Accounts[i]=after;return s.saveDocument(doc)}}
     return errors.New("account was removed")
+}
+// AccountReferencedError retains every referencing device for actionable CLI output.
+type AccountReferencedError struct{Kind string;Devices []janus.Profile}
+func(e *AccountReferencedError)Error()string{
+    var text strings.Builder
+    fmt.Fprintf(&text,"Removal failed: the selected %s account is still referenced by devices.\n\nDevices referencing this account:\n",e.Kind)
+    for _,p:=range e.Devices{fmt.Fprintf(&text,"  %s • %s\n",p.ID,p.Name)}
+    text.WriteString("\nTo remove this account, first remove the device records listed above.\nAlternatively, select these devices and the account in the same batch;\ndevices will be removed before accounts.")
+    return text.String()
 }
 func(s Store)RemoveAccount(id string,remove func(Account)error)error{
     unlock,err:=s.Lock("registry");if err!=nil{return err};defer unlock();doc,err:=s.readDocument();if err!=nil{return err}
-    for _,p:=range doc.Profiles{if p.AccountID==id{return fmt.Errorf("account is referenced by device %s (%s); remove that device first",p.Name,p.ID)}}
+    kind:="saved";for _,a:=range doc.Accounts{if a.ID==id{kind=a.Provider;if kind=="mysql"{kind="MySQL"};break}}
+    references:=[]janus.Profile{};for _,p:=range doc.Profiles{if p.AccountID==id{references=append(references,p)}}
+    if len(references)>0{return &AccountReferencedError{Kind:kind,Devices:references}}
     for i,a:=range doc.Accounts{if a.ID==id{if err:=remove(a);err!=nil{return err};doc.Accounts=append(doc.Accounts[:i],doc.Accounts[i+1:]...);return s.saveDocument(doc)}};return errors.New("unknown account")
 }
 func(s Store)Account(id string)(Account,error){rows,err:=s.Accounts();if err!=nil{return Account{},err};for _,a:=range rows{if a.ID==CanonicalAccountID(id)||strings.EqualFold(a.Name,id){return a,nil}};return Account{},errors.New("unknown account")}

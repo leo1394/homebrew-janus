@@ -34,7 +34,7 @@ type Runtime struct {
     Run func(context.Context, []string, []string, bool) error
 }
 
-func (r *Runtime) path(p janus.Profile) string {
+func (r *Runtime) legacyPath(p janus.Profile) string {
     identity:=p.ID
     if p.IsAgent(){
         identity="agent-ssh:"+store.Target(p)+"\x00"+p.CredentialSlot
@@ -85,9 +85,12 @@ func (r *Runtime) run(ctx context.Context, args, env []string, terminal bool) er
 }
 func (r *Runtime) Connected(ctx context.Context, p janus.Profile) (bool, error) {
     if err := store.Validate(p); err != nil { return false, err }
+    if err:=r.controlDirectory(p,false);err!=nil{return false,err}
     info, err := os.Lstat(r.path(p))
     if errors.Is(err, os.ErrNotExist) { return false, nil }
     if err != nil { return false, err }
+    stat,ok:=info.Sys().(*syscall.Stat_t)
+    if !ok||stat.Uid!=uint32(os.Getuid()){return false,errors.New("SSH control socket owner mismatch")}
     if info.Mode()&os.ModeSocket == 0 { return false, errors.New("SSH control path is not a socket; refusing reuse") }
     check, cancel := context.WithTimeout(ctx, time.Second); defer cancel()
     args := append(r.base(p), "-O", "check", p.Host)
@@ -130,10 +133,11 @@ func (r *Runtime) ensureRegistration(ctx context.Context,p janus.Profile,options
     if err:=r.validateRegistration(p,pending);err!=nil{return err}
     if runtime.GOOS != "darwin" && r.Run == nil { return errors.New("SSH credential authorization requires macOS") }
     if err := store.SecureDir(filepath.Join(r.Store.Root,"ssh")); err != nil { return err }
-    if len(r.path(p)) > 100 { return errors.New("Janus Confidential CLI home path is too long for an SSH control socket") }
+    if err:=r.controlDirectory(p,true);err!=nil{return err}
     timing.Mark("master_check_start")
     live, err := r.Connected(ctx,p); if err != nil { return err }; if live { timing.Mark("master_reused"); return nil }
     timing.Mark("master_check_complete")
+    if !controlPathFits(r.path(p)){return errors.New("SSH control path exceeds temporary socket budget")}
     if _, err := os.Lstat(r.path(p)); err == nil { return errors.New("stale SSH control socket; run disconnect before reconnecting") }
     helper, err := r.helper(); if err != nil { return err }
     if os.Getenv("JANUS_TRACE")=="1" { fmt.Fprintf(os.Stderr,"janus helper_path=%s\n",filepath.Clean(helper)) }

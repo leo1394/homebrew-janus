@@ -12,12 +12,27 @@ SSH operations require macOS, system OpenSSH and the installed native helper.
 Help, version and completion do not require a device or credential.
 .SH COMMANDS
 .TP
-.B devices [--list | --json]
+.B pair [ID|NAME] [--platform android|ios] [--address IP:PORT] [--pair-address IP:PORT]
+Restore a wireless mobile connection using known network history or current service
+discovery. Ping is only a hint; device identity is verified before history updates.
+Android initial pairing asks for a code interactively; pairing and connection ports
+may differ. iOS requires existing Apple trust and network availability.
+.TP
+.B install --target FILE|URL [--device ID|NAME]
+Install on one selected mobile device through Ferrie. Supports HTTP(S) sources and
+APK/APKS/AAB/IPA packages. Missing Ferrie is quietly installed through existing Homebrew; destructive
+reinstall confirmations remain interactive. An unknown result is not retried.
+.TP
+.B devices [--list | --json] [--mobile]
 List saved devices; table output is the default. Columns are ID, NAME, PLATFORM,
 TYPE, CONNECTED and READY. CONNECTED means a master accepts new sessions.
 A connected device is ready. READY means TCP reachability, not authentication.
 Unknown is a dash (JSON null); success is green, failure red on a colour terminal.
 Listing performs bounded network probes but never opens a credential.
+--mobile opts into local Android/iOS discovery and bounded wireless history probes.
+Mobile IDs are stable UUIDs without platform prefixes; verified USB/wireless transports merge.
+Original device serials/identifiers are also accepted as command targets.
+Mobile READY means the development tool reports availability, not TCP reachability.
 .TP
 .B profile [ID|NAME] [--json] [--refresh] [--database NAME] [--table NAME]
 Read cached device observations without connecting. Refresh uses an authorized
@@ -34,7 +49,7 @@ Verify TLS and account authentication using native Keychain approval, then regis
 and open an interactive SQL session. End SQL with a semicolon; use \eq to exit.
 .TP
 .B credential [--json]
-List saved account metadata. Account or device IDs/names are accepted for recovery. --edit or --recover ID|NAME verifies a replacement
+List saved account metadata. Account or device IDs/names are accepted for rotation. --edit or --rotate ID|NAME verifies a replacement
 password before selecting it and revoking old SQL sessions. --remove ID|NAME
 removes an unreferenced account and its selected Keychain item.
 .TP
@@ -47,8 +62,11 @@ Register an AI agent device and create a new Agenux session. Default transport:
 SSH subsystem agenux. The explicit stdio option uses a fixed launcher: find
 agenux in PATH, otherwise use $HOME/.local/bin/agenux, always with argument stdio.
 .TP
-.B connect [ID|NAME] [--empty] [--share-mcp FILE]
-Choose the connection adapter from the saved device platform and type.
+.B connect [ID|NAME] [--mobile] [--empty] [--share-mcp FILE]
+Choose the connection adapter from the device platform and type.
+--mobile includes discovered mobile devices in the picker. Android uses a targeted
+adb shell; iOS interactive connections are unsupported. Do not combine --mobile
+with agent-only options.
 Without a device, show all devices; --empty restricts that selector to AI agents.
 SSH devices open a terminal. Agents resume a single available session, always
 select among multiple sessions (including a new-session option), or create a
@@ -67,7 +85,12 @@ Bridge desktop clients to authenticated A2X/Pi sessions using newline-delimited
 JSON on stdin/stdout. Without a target, list saved agent devices as JSON.
 Reuse existing SSH and native authentication; one device per process.
 .TP
-.B credential --recover ID|NAME
+.B rotate [ID|NAME]
+Rotate credentials by device or account. Equivalent to credential --rotate.
+Omit the target to select an eligible device or account. Replacement verification
+and preservation of previous credentials are unchanged.
+.TP
+.B credential --rotate [ID|NAME]
 Accept an account or device ID/name. MySQL devices resolve to their linked account.
 For SSH and Agent devices, enroll a separate SSH credential using native UI. Verify it using a
 separate SSH master before switching the saved credential reference. Preserve
@@ -89,6 +112,8 @@ If another saved device uses the same SSH account, host and port, retain the
 shared credential until the last such device is removed.
 If credential deletion fails, retain the device for retry.
 Without arguments, select devices or accounts in the multi-select picker.
+Mobile entries remove only Janus device and Wi-Fi/IP history. Native pairing,
+applications and active connections are preserved. Rediscovery may show the device again.
 Both remove and disconnect deduplicate matching devices, continue after errors,
 and print totals for success, failure, unmatched arguments and skipped duplicates.
 Summary numbers are highlighted on terminals unless NO_COLOR is set.

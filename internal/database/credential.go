@@ -11,6 +11,7 @@ import (
     "path/filepath"
     "time"
     "strconv"
+    "strings"
 
     "github.com/leo1394/homebrew-janus/internal/store"
 )
@@ -27,20 +28,54 @@ func Password(ctx context.Context,a store.Account,namespace string,enroll bool,t
     operation:="read";if enroll{operation="enroll"}
     return credentialOperation(ctx,a,namespace,operation,tlsMode...)
 }
+func ConfirmWebsite(ctx context.Context,a store.Account,namespace string)error{_,err:=credentialOperation(ctx,a,namespace,"confirm");return err}
 func DeleteCredential(ctx context.Context,a store.Account,namespace string)error{secret,err:=credentialOperation(ctx,a,namespace,"delete");for i:=range secret{secret[i]=0};return err}
-func credentialOperation(ctx context.Context,a store.Account,namespace,operation string,tlsMode ...string)([]byte,error){
+func WebsitePassword(ctx context.Context,a store.Account,namespace,browser string,enroll bool)([]byte,error){
+    operation:="read";if enroll{operation="enroll"};return credentialOperationWithBrowser(ctx,a,namespace,operation,browser)
+}
+func credentialOperation(ctx context.Context,a store.Account,namespace,operation string,tlsMode ...string)([]byte,error){return credentialOperationWithBrowser(ctx,a,namespace,operation,"",tlsMode...)}
+func credentialOperationWithBrowser(ctx context.Context,a store.Account,namespace,operation,browser string,tlsMode ...string)([]byte,error){
     helper,err:=HelperPath();if err!=nil{return nil,err}
     credentialID:=a.CredentialID;if credentialID==""{credentialID=a.ID}
     mode:="verify";if len(tlsMode)>0&&tlsMode[0]!=""{mode=tlsMode[0]}
-    request,err:=json.Marshal(map[string]string{"accountId":credentialID,"host":a.Host,"user":a.User,"port":strconv.Itoa(a.Port),"operation":operation,"namespace":namespace,"tlsMode":mode,"provider":a.Provider,"environment":a.Environment});if err!=nil{return nil,err}
+    scope,task,idle:="","","";if len(tlsMode)>3{scope=tlsMode[1];task=tlsMode[2];idle=tlsMode[3]}
+    access:="";if len(tlsMode)>4{access=tlsMode[4]}
+    candidate:="";if a.Provider=="website"&&operation=="delete"{candidate=a.CandidateCredentialID}
+    request,err:=json.Marshal(map[string]string{"sqlAccess":access,"sqlDatabase":scope,"sqlTask":task,"sqlIdleMinutes":idle,"candidateAccountId":candidate,"accountId":credentialID,"host":a.Host,"user":a.User,"port":strconv.Itoa(a.Port),"operation":operation,"namespace":namespace,"tlsMode":mode,"provider":a.Provider,"environment":a.Environment,"websiteOrigin":a.WebsiteOrigin,"browser":browser});if err!=nil{return nil,err}
     bounded,cancel:=context.WithTimeout(ctx,190*time.Second);defer cancel()
     cmd:=exec.CommandContext(bounded,helper,"--database-credential");cmd.Stdin=bytes.NewReader(request)
-    // Do not forward native diagnostics into caller logs or return values.
-    cmd.Stderr=io.Discard
+    // Retain only a bounded in-memory diagnostic, and return allowlisted codes.
+    // Never forward raw native stderr or credential bytes.
+    var diagnostic credentialDiagnostic
+    cmd.Stderr=&diagnostic
     pipe,err:=cmd.StdoutPipe();if err!=nil{return nil,errors.New("cannot create private credential channel")}
     if err:=cmd.Start();err!=nil{return nil,errors.New("cannot start native credential approval")}
     secret,readErr:=io.ReadAll(io.LimitReader(pipe,16385));if len(secret)>16384{cancel()}
     waitErr:=cmd.Wait()
-    if readErr!=nil||waitErr!=nil||len(secret)>16384||operation!="delete"&&len(secret)==0{for i:=range secret{secret[i]=0};return nil,errors.New("native database credential operation canceled or failed")}
+    if readErr!=nil||waitErr!=nil||len(secret)>16384||operation!="delete"&&operation!="confirm"&&len(secret)==0{for i:=range secret{secret[i]=0};return nil,credentialOperationError(bounded.Err(),readErr,waitErr,diagnostic.String())}
     return secret,nil
+}
+
+type credentialDiagnostic struct{bytes.Buffer}
+func(b *credentialDiagnostic)Write(p []byte)(int,error){n:=len(p);remaining:=4096-b.Len();if remaining>0{if len(p)>remaining{p=p[:remaining]};_,_=b.Buffer.Write(p)};return n,nil}
+func credentialOperationError(contextErr,readErr,waitErr error,diagnostic string)error{
+    if errors.Is(contextErr,context.DeadlineExceeded){return errors.New("native credential approval timed out; retry and complete the system verification promptly [APPROVAL_TIMEOUT]")}
+    if contextErr!=nil{return errors.New("native credential operation interrupted; retry when ready [OPERATION_CANCELLED]")}
+    var exit *exec.ExitError
+    if errors.As(waitErr,&exit)&&exit.ExitCode()==2{return errors.New("native authorization was not completed (cancelled, denied or unavailable); retry and complete the system verification [APPROVAL_NOT_COMPLETED]")}
+    for _,line:=range strings.Split(diagnostic,"\n"){
+        fields:=strings.Fields(line);if len(fields)<2||len(fields)>3||fields[0]!="JANUS_CREDENTIAL_ERROR"{continue}
+        status:="";if len(fields)==3{if n,err:=strconv.ParseInt(fields[2],10,32);err==nil{status="; macOS status "+strconv.FormatInt(n,10)}}
+        switch fields[1]{
+        case "caller_validation":return errors.New("native helper rejected caller identity/signature; rebuild and verify the CLI and helper together [CALLER_VALIDATION_FAILED]"+status)
+        case "keychain_open":return errors.New("cannot open the login Keychain; check that it is available and unlocked [KEYCHAIN_OPEN_FAILED]"+status)
+        case "item_lookup":return errors.New("cannot locate the selected Keychain item; check Keychain availability [KEYCHAIN_LOOKUP_FAILED]"+status)
+        case "item_delete":return errors.New("macOS rejected deletion of the selected Keychain item; account metadata was not removed [KEYCHAIN_DELETE_FAILED]"+status)
+        case "item_read":return errors.New("macOS rejected reading the selected Keychain item [KEYCHAIN_READ_FAILED]"+status)
+        case "item_save":return errors.New("macOS rejected saving the Keychain item [KEYCHAIN_SAVE_FAILED]"+status)
+        }
+    }
+    if strings.Contains(diagnostic,"janus-keychain: invalid "){return errors.New("native helper rejected credential metadata; check CLI/helper compatibility [INVALID_CREDENTIAL_REQUEST]")}
+    if readErr!=nil{return errors.New("native credential channel failed; no credential was returned [CREDENTIAL_CHANNEL_FAILED]")}
+    return errors.New("native credential operation failed; account metadata was not removed [NATIVE_CREDENTIAL_FAILED]")
 }

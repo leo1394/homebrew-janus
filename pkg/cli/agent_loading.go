@@ -16,11 +16,12 @@ func startAgentLoading(out io.Writer)func(){
     fmt.Fprintf(out,"\r\x1b[2K%s LINKING TO YOUR REMOTE A2X BOT %s",frames[0],dots[0])
     go func(){
         defer close(done)
-        ticker:=time.NewTicker(500*time.Millisecond);defer ticker.Stop()
+        started:=time.Now()
+        ticker:=time.NewTicker(50*time.Millisecond);defer ticker.Stop()
         frame:=1
         for{select{
         case <-stop:return
-        case <-ticker.C:fmt.Fprintf(out,"\r\x1b[2K%s LINKING TO YOUR REMOTE A2X BOT %s",frames[frame%len(frames)],dots[frame%len(dots)]);frame++
+        case <-ticker.C:fmt.Fprintf(out,"\r\x1b[2K%s LINKING TO YOUR REMOTE A2X BOT %s",frames[frame%len(frames)],dots[int(time.Since(started)/(500*time.Millisecond))%len(dots)]);frame++
         }}
     }()
     return func(){once.Do(func(){close(stop);<-done;fmt.Fprint(out,"\r\x1b[2K")})}

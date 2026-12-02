@@ -36,6 +36,7 @@ test-native:
 	./tests/native/test-acl-relocation.sh "$(CODE_SIGN_IDENTITY)"
 	./tests/native/test-migration-caller.sh "$(CODE_SIGN_IDENTITY)"
 	bash ./tests/native/test-database-caller.sh "$(CODE_SIGN_IDENTITY)"
+	bash ./tests/native/test-website-browser.sh "$(CODE_SIGN_IDENTITY)"
 
 package: build-universal
 	./scripts/package.sh $(VERSION)

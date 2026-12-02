@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Janus Confidential",
+  "version": "0.1.0",
+  "description": "Approve website password filling through Janus and macOS Keychain.",
+  "minimum_chrome_version": "114",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "icons": {"16": "icon.png", "32": "icon.png", "48": "icon.png", "128": "icon.png"},
+  "background": {"service_worker": "background.js", "type": "module"},
+  "action": {"default_popup": "popup.html", "default_title": "Janus Confidential", "default_icon": {"16": "icon.png", "32": "icon.png"}},
+  "content_security_policy": {"extension_pages": "script-src 'self'; object-src 'none'"}
+}

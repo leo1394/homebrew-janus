@@ -4,6 +4,7 @@ import (
     "bufio"
     "context"
     "encoding/json"
+    "encoding/base64"
     "errors"
     "sync"
     "time"
@@ -17,13 +18,13 @@ import (
 // One process owns one authenticated device. Requests run serially and deltas
 // are emitted while task.send is awaiting the authoritative final response.
 func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
-    return &cobra.Command{Use:"bridge [ID|NAME]",Short:"Bridge desktop clients to authenticated A2X agent sessions.",Long:"Exchange newline-delimited JSON over stdin/stdout for desktop client integration. Without a target, list saved A2X agent devices as JSON. With an ID or name, connect to a verified Pi agent using the existing SSH and native authentication flow.\n\nSupports sessions, projects, history, model and skill discovery, skill installation, and streaming messages, subject to server capabilities. One device is connected per bridge process.",Example:"  janus bridge\n  janus bridge my-agent",Args:cobra.MaximumNArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
+    return &cobra.Command{Use:"bridge [ID|NAME]",Short:"Bridge desktop clients to authenticated A2X agent sessions.",Long:"Exchange newline-delimited JSON over stdin/stdout for desktop client integration. Without a target, list saved A2X agent devices as JSON. With an ID or name, connect to a verified A2X agent using the existing SSH and native authentication flow.\n\nSupports sessions, projects, history, model and skill discovery, skill installation, and streaming messages, subject to server capabilities. One device is connected per bridge process.",Example:"  janus bridge\n  janus bridge my-agent",Args:cobra.MaximumNArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
         rows,err:=s.List();if err!=nil{return err}
         enc:=json.NewEncoder(cmd.OutOrStdout())
         if len(args)==0{
             devices:=[]map[string]string{}
             for _,p:=range rows{if p.IsAgent(){devices=append(devices,map[string]string{"id":p.ID,"name":p.Name,"type":p.DeviceType()})}}
-            return enc.Encode(map[string]any{"version":1,"devices":devices})
+            return enc.Encode(map[string]any{"version":1,"managedSessionsVersion":1,"devices":devices})
         }
         p,err:=resolve(rows,args[0]);if err!=nil{return err}
         transport,ok:=r.(agentTransport);if !ok||!p.IsAgent(){return errors.New("A2X device required")}
@@ -32,12 +33,24 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
         emit:=func(value any)error{mu.Lock();defer mu.Unlock();return enc.Encode(value)}
         client,err:=a2x.New(stream,nil,func(d a2x.Delta){emit(map[string]any{"event":"delta","session":d.SessionID,"text":d.Text,"phase":d.Phase})});if err!=nil{return err};defer client.Close()
         p,info,legacy,err:=verifyConnectedAgent(cmd.Context(),s,r,p,client,false,"");if err!=nil{return err}
-        if legacy||info.Type!="pi"{return errors.New("此设备未提供可验证的 Pi 交互会话")}
+        if legacy{return errors.New("此设备未提供可验证的 Agent 身份")}
         history:=false
         for _,method:=range info.Methods{if method=="session.history"{history=true}}
         ctx,stop:=context.WithTimeout(cmd.Context(),30*time.Second)
         sessions,err:=client.Sessions(ctx);stop();if err!=nil{return err}
-        if err=emit(map[string]any{"event":"ready","sessions":sessions,"last":currentLastSession(sessions,p.LastSession),"methods":info.Methods,"history":history,"instance":info.InstanceID,"principal":info.Principal,"workspaceIsolation":info.Capabilities.WorkspaceIsolation});err!=nil{return err}
+        if err=emit(map[string]any{"event":"ready","sessions":sessions,"last":currentLastSession(sessions,p.LastSession),"methods":info.Methods,"history":history,"instance":info.InstanceID,"principal":info.Principal,"workspaceIsolation":info.Capabilities.WorkspaceIsolation,"capabilities":client.Capabilities(),"bridgeMethods":bridgeMethods()});err!=nil{return err}
+        var terminalOnce sync.Once
+        var terminalForwardDone chan struct{}
+        defer func(){client.Close();if terminalForwardDone!=nil{<-terminalForwardDone}}()
+        forwardTerminal:=func()error{
+            events,err:=client.TerminalEvents();if err!=nil{return err}
+            terminalOnce.Do(func(){terminalForwardDone=make(chan struct{});go func(){defer close(terminalForwardDone);for{select{
+            case <-client.Done():return
+            case e:=<-events:
+                event:=bridgeTerminalEvent(e)
+                if emit(event)!=nil{client.Close();return}
+            }}}()});return nil
+        }
         scanner:=bufio.NewScanner(cmd.InOrStdin());scanner.Buffer(make([]byte,4096),1<<20)
         lines:=make(chan []byte)
         finished:=make(chan struct{});defer close(finished)
@@ -45,13 +58,13 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
         for {
             var line []byte
             select{case <-client.Done():return errors.New("远端设备已断开");case data,ok:=<-lines:if !ok{return scanner.Err()};line=data}
-            var q struct{ID,Method,Session,Text,Name,Project,Query,Source string;Before *int; Model json.RawMessage; Images json.RawMessage}
+            var q struct{ID,Method,Session,Text,Name,Project,Query,Source string;Before *int; Model json.RawMessage; Images json.RawMessage; Params json.RawMessage; Archived *bool}
             if err=json.Unmarshal(line,&q);err!=nil{return err}
             ctx,stop:=context.WithTimeout(cmd.Context(),10*time.Minute)
             var value any
             switch q.Method{
             case "sessions":
-                value,err=client.Sessions(ctx)
+                if q.Archived==nil{value,err=client.Sessions(ctx)}else{var result struct{Sessions []a2x.Session `json:"sessions"`};err=client.Call(ctx,"session.list",map[string]bool{"archived":*q.Archived},&result);value=result.Sessions}
             case "open":
                 var id string
                 if q.Project!=""{
@@ -60,14 +73,40 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
                 }else{id,err=client.Open(ctx,q.Session)}
                 value=id
                 if err==nil{err=s.SetSession(p.ID,id)}
-            case "project.list","project.create","session.rename","session.delete":
+            case "project.list","project.create","project.archive","project.delete","session.archive","session.rename","session.delete":
                 var result json.RawMessage
-                err=client.Call(ctx,q.Method,map[string]string{"sessionId":q.Session,"name":q.Name},&result);value=result
+                params:=map[string]any{"sessionId":q.Session,"name":q.Name};if q.Archived!=nil{params["archived"]=*q.Archived};err=client.Call(ctx,q.Method,params,&result);value=result
             case "skill.search","skill.install":
                 params:=map[string]string{"query":q.Query}
                 if q.Method=="skill.install"{params=map[string]string{"name":q.Name,"source":q.Source}}
                 var result json.RawMessage
                 err=client.Call(ctx,q.Method,params,&result);value=result
+            case "terminal.open":
+                var options a2x.TerminalOptions
+                if json.Unmarshal(q.Params,&options)!=nil||options.SessionID==""{err=errors.New("terminal.open requires params.sessionId and terminal dimensions");break}
+                if client.ActiveSession()!=options.SessionID{_,err=client.Open(ctx,options.SessionID);if err!=nil{break}}
+                if err=forwardTerminal();err!=nil{break}
+                err=client.OpenTerminalWithOptions(ctx,options);value=client.Attachment()
+            case "terminal.input","terminal.resize","terminal.control.acquire","terminal.control.release","terminal.detach","terminal.read","session.stop":
+                if !client.Multiplex(){err=errors.New("terminal multiplex is unavailable");break}
+                var params map[string]any
+                if json.Unmarshal(q.Params,&params)!=nil||params==nil{err=errors.New("terminal request requires params");break}
+                if q.Method=="terminal.control.acquire"&&params["takeover"]==true{if err=client.ValidateTerminalTakeover();err!=nil{break}}
+                if q.Method=="terminal.input"||q.Method=="terminal.resize"{
+                    a:=client.Attachment()
+                    if a.Role!="control"||params["attachmentId"]!=a.AttachmentID||params["sessionId"]!=client.ActiveSession()||params["epoch"]!=float64(a.Epoch){err=errors.New("READ_ONLY_ATTACHMENT or STALE_CONTROL");break}
+                }
+                var result json.RawMessage
+                err=client.Call(ctx,q.Method,params,&result);value=result
+            case "session.discover","session.import","session.external.list","session.external.attach":
+                supported:=false;for _,method:=range info.Methods{if method==q.Method{supported=true}}
+                if !supported{err=errors.New("server does not advertise this session operation");break}
+                params:=map[string]string{}
+                var supplied struct{CandidateID string `json:"candidateId"`;TargetID string `json:"targetId"`}
+                if len(q.Params)>0&&json.Unmarshal(q.Params,&supplied)!=nil{err=errors.New("invalid session operation params");break}
+                if q.Method=="session.import"{if supplied.CandidateID==""{err=errors.New("candidateId required");break};params["candidateId"]=supplied.CandidateID}
+                if q.Method=="session.external.attach"{if supplied.TargetID==""{err=errors.New("targetId required");break};params["targetId"]=supplied.TargetID}
+                var result json.RawMessage;err=client.Call(ctx,q.Method,params,&result);value=result
             case "catalog":
                 var catalog json.RawMessage
                 err=client.Call(ctx,"composer.catalog",struct{}{},&catalog);value=catalog
@@ -93,4 +132,13 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
             if err=emit(reply);err!=nil{return err}
         }
     }}
+}
+
+func bridgeMethods()[]string{return []string{"sessions","open","project.list","project.create","project.archive","project.delete","session.archive","session.rename","session.delete","skill.search","skill.install","catalog","history","send","terminal.open","terminal.input","terminal.resize","terminal.control.acquire","terminal.control.release","terminal.detach","terminal.read","session.stop","session.discover","session.import","session.external.list","session.external.attach"}}
+
+func bridgeTerminalEvent(e a2x.TerminalEvent)map[string]any{
+    event:=map[string]any{"sessionId":e.SessionID,"runId":e.RunID}
+    if e.Cols>0&&e.Rows>0{event["cols"]=e.Cols;event["rows"]=e.Rows}
+    if e.Ready{event["event"]="terminal.ready"}else if e.ControlChanged{event["event"]="terminal.control.changed";event["epoch"]=e.Epoch;event["controllerAttachmentId"]=e.ControllerAttachmentID;if e.ControllerAttachmentID==""{event["controllerAttachmentId"]=nil}}else if e.Exit{event["event"]="terminal.exit";event["code"]=e.Code;event["lastSeq"]=e.LastSeq}else{event["event"]="terminal.data";event["data"]=base64.StdEncoding.EncodeToString(e.Data);event["seq"]=e.Seq}
+    return event
 }
