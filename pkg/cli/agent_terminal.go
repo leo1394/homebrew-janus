@@ -95,7 +95,9 @@ func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,loa
     readerStarted:=false
     defer func(){cancel();if readerStarted{<-readerDone}}()
     keys:=agentControlKeys{}
-    controlNotice:=func(){role:="view";if client.CanControl(){role="control"};fmt.Fprintf(out,"\r\n[Janus: %s. Ctrl-] t: take control; Ctrl-] r: release; Ctrl-] q: detach]\r\n",role)}
+    keyFlush:=time.NewTimer(time.Hour);keyFlush.Stop();defer keyFlush.Stop()
+    var keyPacket agentTerminalInput
+    controlNotice:=func(){role:="view";if client.CanControl(){role="control"};writeAgentControlNotice(out,role)}
     defer func(){if client.Multiplex(){detach,stop:=context.WithTimeout(context.Background(),time.Second);defer stop();_ = client.DetachTerminal(detach)}}()
     output:=agentOutput{gap:func(){fmt.Fprint(out,"\r\n[Janus: output history has a gap; this is not a complete screen. Request a redraw in the agent when controlling.]\r\n")}}
     var warnedGeometry [4]int
@@ -126,7 +128,12 @@ func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,loa
         case packet:=<-input:
             data:=packet.data
             if client.Multiplex(){
+                keyPacket=packet
+                if !keyFlush.Stop(){select{case <-keyFlush.C:default:}}
+                keyFlush.Reset(250*time.Millisecond)
+                wasPrefix:=keys.prefix
                 var actions []string;data,actions=keys.feed(data,packet.control&&packet.epoch==client.Attachment().Epoch&&client.CanControl())
+                if keys.prefix&&!wasPrefix{writeAgentControlNotice(out,"local menu")}else if wasPrefix&&!keys.prefix{controlNotice()}
                 for _,action:=range actions{
                     if action=="detach"{return nil}
                     if action=="help"{controlNotice();continue}
@@ -136,6 +143,9 @@ func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,loa
                 }
             }
             if len(data)>0&&client.CanControl(){if err:=client.TerminalInputEpoch(data,packet.epoch);err!=nil{if client.Multiplex()&&(!client.CanControl()||packet.epoch!=client.Attachment().Epoch){continue};failedWrite(err)}}
+        case <-keyFlush.C:
+            data:=keys.flush(keyPacket.control&&keyPacket.epoch==client.Attachment().Epoch&&client.CanControl())
+            if len(data)>0{if err:=client.TerminalInputEpoch(data,keyPacket.epoch);err!=nil{failedWrite(err)}}
         case err:=<-failed:return err
         case <-resize:
             if opened==nil{if c,r,e:=term.GetSize(int(out.Fd()));e==nil&&client.CanControl(){if err:=client.TerminalResize(c,r);err!=nil{failedWrite(err)}}}

@@ -16,7 +16,7 @@ import (
 func TestDesktopBridgeConversation(t *testing.T){
     s:=store.Store{Root:filepath.Join(t.TempDir(),"registry")}
     p,_,err:=s.AddAgent("owner","example.com",7263,"stdio");if err!=nil{t.Fatal(err)}
-    r:=&agentFake{mfa:true}
+    r:=&agentFake{mfa:true,advertised:[]string{"task.send"}}
     cmd:=bridgeCommand(s,r)
     cmd.SetArgs([]string{p.ID})
     cmd.SetIn(strings.NewReader("{\"id\":\"1\",\"method\":\"open\"}\n{\"id\":\"2\",\"method\":\"send\",\"session\":\"s1\",\"text\":\"hello\"}\n"))
@@ -104,4 +104,20 @@ func TestBridgeControlEventPreservesRunIdentity(t *testing.T){
 func TestBridgeResizeFramePreservesGeometry(t *testing.T){
     event:=bridgeTerminalEvent(a2x.TerminalEvent{SessionID:"s",RunID:"r",Seq:4,Cols:120,Rows:40})
     if event["event"]!="terminal.data"||event["data"]!=""||event["cols"]!=120||event["rows"]!=40||event["seq"]!=uint64(4){t.Fatal(event)}
+}
+
+func TestBridgeUnsupportedOpenCodeOperationsDoNotReachServer(t *testing.T){
+    s:=store.Store{Root:filepath.Join(t.TempDir(),"registry")};p,_,err:=s.AddAgent("owner","example.com",7263,"stdio");if err!=nil{t.Fatal(err)}
+    r:=&agentFake{advertised:[]string{"session.list","session.resume","terminal.open","delegated.call"}}
+    cmd:=bridgeCommand(s,r);cmd.SetArgs([]string{p.ID});cmd.SetIn(strings.NewReader("{\"id\":\"1\",\"method\":\"send\",\"session\":\"s1\",\"text\":\"must not submit\"}\n{\"id\":\"2\",\"method\":\"history\",\"session\":\"s1\"}\n"))
+    var out bytes.Buffer;cmd.SetOut(&out);if err:=cmd.Execute();err!=nil{t.Fatal(err)}
+    dec:=json.NewDecoder(&out);var ready struct{BridgeMethods []string};if err:=dec.Decode(&ready);err!=nil{t.Fatal(err)}
+    for _,m:=range ready.BridgeMethods{if m=="send"||m=="history"||m=="catalog"||m=="skill.search"||m=="skill.install"{t.Fatal("unsupported advertised",m)}}
+    for i:=0;i<2;i++{var reply struct{Error string};if err:=dec.Decode(&reply);err!=nil||reply.Error!="METHOD_NOT_ADVERTISED"{t.Fatal(reply,err)}}
+    r.mu.Lock();defer r.mu.Unlock();for _,m:=range r.methods{if m=="task.send"||m=="session.resume"||m=="session.history"{t.Fatal("unsupported request reached server",m)}}
+}
+
+func TestBridgeAdvertisesUnifiedOpenCodeConversation(t *testing.T){
+    methods:=bridgeMethods([]string{"task.send","session.history","composer.catalog"});seen:=map[string]bool{};for _,method:=range methods{seen[method]=true}
+    if !seen["send"]||!seen["history"]||!seen["catalog"]||seen["skill.install"]||seen["skill.search"]{t.Fatal("common capabilities incorrectly filtered")}
 }

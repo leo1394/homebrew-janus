@@ -38,7 +38,7 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
         for _,method:=range info.Methods{if method=="session.history"{history=true}}
         ctx,stop:=context.WithTimeout(cmd.Context(),30*time.Second)
         sessions,err:=client.Sessions(ctx);stop();if err!=nil{return err}
-        if err=emit(map[string]any{"event":"ready","sessions":sessions,"last":currentLastSession(sessions,p.LastSession),"methods":info.Methods,"history":history,"instance":info.InstanceID,"principal":info.Principal,"workspaceIsolation":info.Capabilities.WorkspaceIsolation,"capabilities":client.Capabilities(),"bridgeMethods":bridgeMethods()});err!=nil{return err}
+        if err=emit(map[string]any{"event":"ready","sessions":sessions,"last":currentLastSession(sessions,p.LastSession),"methods":info.Methods,"history":history,"instance":info.InstanceID,"principal":info.Principal,"workspaceIsolation":info.Capabilities.WorkspaceIsolation,"capabilities":client.Capabilities(),"bridgeMethods":bridgeMethods(info.Methods)});err!=nil{return err}
         var terminalOnce sync.Once
         var terminalForwardDone chan struct{}
         defer func(){client.Close();if terminalForwardDone!=nil{<-terminalForwardDone}}()
@@ -62,7 +62,7 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
             if err=json.Unmarshal(line,&q);err!=nil{return err}
             ctx,stop:=context.WithTimeout(cmd.Context(),10*time.Minute)
             var value any
-            switch q.Method{
+            if !bridgeMethodAvailable(q.Method,info.Methods){err=errors.New("METHOD_NOT_ADVERTISED")}else{switch q.Method{
             case "sessions":
                 if q.Archived==nil{value,err=client.Sessions(ctx)}else{var result struct{Sessions []a2x.Session `json:"sessions"`};err=client.Call(ctx,"session.list",map[string]bool{"archived":*q.Archived},&result);value=result.Sessions}
             case "open":
@@ -126,6 +126,7 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
                 }
             default:err=errors.New("unknown desktop request")
             }
+            }
             stop()
             reply:=map[string]any{"id":q.ID,"value":value}
             if err!=nil{reply["error"]=err.Error()}
@@ -134,11 +135,16 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
     }}
 }
 
-func bridgeMethods()[]string{return []string{"sessions","open","project.list","project.create","project.archive","project.delete","session.archive","session.rename","session.delete","skill.search","skill.install","catalog","history","send","terminal.open","terminal.input","terminal.resize","terminal.control.acquire","terminal.control.release","terminal.detach","terminal.read","session.stop","session.discover","session.import","session.external.list","session.external.attach"}}
+func bridgeMethods(advertised ...[]string)[]string{all:=[]string{"sessions","open","project.list","project.create","project.archive","project.delete","session.archive","session.rename","session.delete","skill.search","skill.install","catalog","history","send","terminal.open","terminal.input","terminal.resize","terminal.control.acquire","terminal.control.release","terminal.detach","terminal.read","session.stop","session.discover","session.import","session.external.list","session.external.attach"};if len(advertised)==0{return all};result:=[]string{};for _,method:=range all{if bridgeMethodAvailable(method,advertised[0]){result=append(result,method)}};return result}
 
 func bridgeTerminalEvent(e a2x.TerminalEvent)map[string]any{
     event:=map[string]any{"sessionId":e.SessionID,"runId":e.RunID}
     if e.Cols>0&&e.Rows>0{event["cols"]=e.Cols;event["rows"]=e.Rows}
     if e.Ready{event["event"]="terminal.ready"}else if e.ControlChanged{event["event"]="terminal.control.changed";event["epoch"]=e.Epoch;event["controllerAttachmentId"]=e.ControllerAttachmentID;if e.ControllerAttachmentID==""{event["controllerAttachmentId"]=nil}}else if e.Exit{event["event"]="terminal.exit";event["code"]=e.Code;event["lastSeq"]=e.LastSeq}else{event["event"]="terminal.data";event["data"]=base64.StdEncoding.EncodeToString(e.Data);event["seq"]=e.Seq}
     return event
+}
+
+func bridgeMethodAvailable(method string,advertised []string)bool{
+    required:="";switch method{case "send":required="task.send";case "history":required="session.history";case "catalog":required="composer.catalog";case "skill.search","skill.install":required=method}
+    if required==""{return true};for _,name:=range advertised{if name==required{return true}};return false
 }
