@@ -7,11 +7,11 @@ import (
     "errors"
 )
 
-type TerminalMultiplex struct { ReadinessVersion int `json:"readinessVersion,omitempty"`; Version int `json:"version"`; GeometryVersion int `json:"geometryVersion,omitempty"`; TakeoverPolicy string `json:"takeoverPolicy,omitempty"` }
+type TerminalMultiplex struct { ExclusiveSession bool `json:"exclusiveSession,omitempty"`; ReadinessVersion int `json:"readinessVersion,omitempty"`; Version int `json:"version"`; GeometryVersion int `json:"geometryVersion,omitempty"`; TakeoverPolicy string `json:"takeoverPolicy,omitempty"` }
 type Capabilities struct { TerminalMultiplex *TerminalMultiplex `json:"terminalMultiplex,omitempty"`; Type string `json:"type"`; Terminal bool `json:"terminal"`; MFARequired bool `json:"mfaRequired"` }
 type TerminalOptions struct { RunID string `json:"runId,omitempty"`; Mode string `json:"mode,omitempty"`; AfterSeq *uint64 `json:"afterSeq,omitempty"`; SessionID string `json:"sessionId"`; Cols int `json:"cols"`; Rows int `json:"rows"`; Term string `json:"term,omitempty"`; ColorTerm string `json:"colorTerm,omitempty"`; NoColor bool `json:"noColor"` }
 type TerminalEvent struct { Ready bool; Cols int; Rows int; RunID string; Data []byte; Exit bool; Code int; Seq uint64; LastSeq uint64; ControlChanged bool; Epoch uint64; ControllerAttachmentID string; SessionID string }
-type TerminalAttachment struct { Ready bool `json:"ready"`; Cols int `json:"cols,omitempty"`; Rows int `json:"rows,omitempty"`; RunID string `json:"runId"`; AttachmentID string `json:"attachmentId"`; Role string `json:"role"`; Epoch uint64 `json:"epoch"`; FirstSeq uint64 `json:"firstSeq"`; LastSeq uint64 `json:"lastSeq"`; OutputGap bool `json:"outputGap"` }
+type TerminalAttachment struct { ObserveOnly bool `json:"observeOnly,omitempty"`; Ready bool `json:"ready"`; Cols int `json:"cols,omitempty"`; Rows int `json:"rows,omitempty"`; RunID string `json:"runId"`; AttachmentID string `json:"attachmentId"`; Role string `json:"role"`; Epoch uint64 `json:"epoch"`; FirstSeq uint64 `json:"firstSeq"`; LastSeq uint64 `json:"lastSeq"`; OutputGap bool `json:"outputGap"` }
 func(c *Client) Multiplex()bool {caps:=c.Capabilities();return caps.TerminalMultiplex!=nil&&caps.TerminalMultiplex.Version==1}
 func(c *Client) Attachment()TerminalAttachment{c.mu.Lock();defer c.mu.Unlock();return c.attachment}
 func(c *Client) CanControl()bool{if !c.Multiplex(){return true};return c.Attachment().Role=="control"}
@@ -109,13 +109,13 @@ func (c *Client) Done() <-chan struct{} {return c.done}
 func (c *Client) Err()error{c.mu.Lock();defer c.mu.Unlock();return c.err}
 
 func(c *Client) ValidateTerminalTakeover()error{
-    caps:=c.Capabilities();if caps.TerminalMultiplex==nil{return errors.New("terminal multiplex is unavailable")}
+    if c.Attachment().ObserveOnly{return errors.New("SESSION_OBSERVE_ONLY")};caps:=c.Capabilities();if caps.TerminalMultiplex==nil{return errors.New("terminal multiplex is unavailable")}
     switch caps.TerminalMultiplex.TakeoverPolicy{case "","direct":return nil;case "approval":return errors.New("approval-based terminal takeover is not supported by this client");default:return errors.New("unsupported terminal takeover policy")}
 }
 // The caller must obtain explicit user intent before takeover=true.
 func(c *Client) AcquireTerminal(ctx context.Context,takeover bool)error{
     if !c.Multiplex(){return errors.New("terminal multiplex is unavailable")}
-    if takeover{if err:=c.ValidateTerminalTakeover();err!=nil{return err}}
+    if c.Attachment().ObserveOnly{return errors.New("SESSION_OBSERVE_ONLY")};if takeover{if err:=c.ValidateTerminalTakeover();err!=nil{return err}}
     a:=c.Attachment();c.mu.Lock();id:=c.session;c.mu.Unlock()
     if a.AttachmentID==""{return errors.New("no terminal attachment")}
     var result TerminalAttachment

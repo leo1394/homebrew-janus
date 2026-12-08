@@ -25,7 +25,7 @@ type ToolCall struct {
 type Content struct { Type string `json:"type"`; Text string `json:"text"` }
 type ToolResult struct { Content []Content `json:"content"` }
 type SharedTool struct { Tool; Call func(context.Context, ToolCall) (ToolResult,error) }
-type Session struct { ProcessState string `json:"processState,omitempty"`; AttachmentCount *int `json:"attachmentCount,omitempty"`; ControlAvailable *bool `json:"controlAvailable,omitempty"`; Origin string `json:"origin,omitempty"`; TerminalAttached *bool `json:"terminalAttached,omitempty"`; Title string `json:"title,omitempty"`; Project string `json:"project,omitempty"`; ID string `json:"id"`; Name string `json:"name"` }
+type Session struct { Exclusive bool `json:"exclusive,omitempty"`; ProcessState string `json:"processState,omitempty"`; AttachmentCount *int `json:"attachmentCount,omitempty"`; ControlAvailable *bool `json:"controlAvailable,omitempty"`; Origin string `json:"origin,omitempty"`; TerminalAttached *bool `json:"terminalAttached,omitempty"`; Title string `json:"title,omitempty"`; Project string `json:"project,omitempty"`; ID string `json:"id"`; Name string `json:"name"` }
 func(s Session) IsTerminalAttached()bool{return s.TerminalAttached!=nil&&*s.TerminalAttached}
 type Delta struct { Phase string `json:"phase,omitempty"`; SessionID string `json:"sessionId"`; Text string `json:"text"` }
 type rpcError struct { Code int `json:"code"`; Message string `json:"message"` }
@@ -161,7 +161,15 @@ func (c *Client) Sessions(ctx context.Context) ([]Session,error) {
     err:=c.Call(ctx,"session.list",struct{}{},&result);return result.Sessions,err
 }
 func (c *Client) Open(ctx context.Context, id string) (string,error) {
-    method:="session.open";params:=map[string]string{}
+    return c.openSession(ctx,id,false)
+}
+func (c *Client) OpenExclusive(ctx context.Context)(string,error){
+    caps:=c.Capabilities();if caps.TerminalMultiplex==nil||!caps.TerminalMultiplex.ExclusiveSession{return "",errors.New("server does not support exclusive sessions")}
+    return c.openSession(ctx,"",true)
+}
+func (c *Client) openSession(ctx context.Context,id string,exclusive bool)(string,error){
+    method:="session.open";params:=map[string]any{}
+    if exclusive{params["exclusive"]=true}
     if id!="" {method="session.resume";params["sessionId"]=id}
     var result struct{SessionID string `json:"sessionId"`}
     if err:=c.Call(ctx,method,params,&result);err!=nil{return "",err}

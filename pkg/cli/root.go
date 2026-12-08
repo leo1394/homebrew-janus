@@ -99,7 +99,7 @@ func New(options Options) (*cobra.Command, error) {
         _,err=io.WriteString(cmd.OutOrStdout(),text);return err
     }
     root.AddCommand(devices)
-    var emptyAgent bool
+    var emptyAgent,exclusiveAgent bool
     var shareMCP string
     selectProfile:=func(cmd *cobra.Command,args []string)(janus.Profile,error){
         timing.Mark("device_selection_start")
@@ -133,11 +133,13 @@ func New(options Options) (*cobra.Command, error) {
     }
     var connectMobileDevices bool
     connectCommand:=&cobra.Command{Use:"connect [ID|NAME]",Short:"Connect using the saved device's platform and type.",Long:"Open an SSH terminal, MySQL SQL session or A2X agent session through the device connection adapter. With no target, select from all devices; --empty filters the selector to AI agents and creates a new session. Agents resume a sole available session, always show a selector for multiple sessions, or create one when none exists.",Args:cobra.MaximumNArgs(1),Example:"  janus connect\n  janus connect server-name\n  janus connect --empty",ValidArgsFunction:completeDevice,RunE:func(cmd *cobra.Command,args []string)error{
+        if exclusiveAgent{emptyAgent=true}
         if connectMobileDevices&&(emptyAgent||shareMCP!=""){return errors.New("--mobile cannot be combined with agent options")}
         if !emptyAgent&&shareMCP==""{if handled,err:=mobileConnectSelection(cmd,s,mobileRuntime,args,connectMobileDevices,adapters);handled{return err}}
         p,err:=selectProfile(cmd,args);if err!=nil{return err};p,err=s.Get(p.ID);if err!=nil{return err}
         return connectDevice(cmd,p,adapters)
     }}
+    connectCommand.Flags().BoolVar(&exclusiveAgent,"exclusive",false,"Create an agent session with observe-only access for other connections")
     connectCommand.Flags().BoolVar(&emptyAgent,"empty",false,"Create a new agent session")
     connectCommand.Flags().StringVar(&shareMCP,"share-mcp","","Explicit local MCP stdio server and tool allowlist JSON (agent only)")
     connectCommand.RegisterFlagCompletionFunc("share-mcp",completeShareFile)

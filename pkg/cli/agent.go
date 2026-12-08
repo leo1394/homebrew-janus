@@ -53,7 +53,7 @@ func connectAgentFlow(cmd *cobra.Command,s store.Store,r janus.SSHRuntime,p janu
     // Selection time is not part of the remote request deadline.
     loading:=func(){};if isTTY{loading=startAgentLoading(ttyOut)};defer loading()
     opened,stop:=context.WithTimeout(cmd.Context(),30*time.Second)
-    session,err=client.Open(opened,session);stop();if err!=nil{return err}
+    exclusive,_:=cmd.Flags().GetBool("exclusive");if exclusive{session,err=client.OpenExclusive(opened)}else{session,err=client.Open(opened,session)};stop();if err!=nil{return err}
     if err:=s.SetSession(p.ID,session);err!=nil{return err}
     if isTTY{return runAgentTerminal(cmd.Context(),client,ttyIn,ttyOut,loading)}
     fmt.Fprintf(cmd.ErrOrStderr(),"Agent session %s. Enter a message; /exit closes this client.\n",safeAgentText(session))
@@ -184,7 +184,7 @@ func chooseAgentSession(sessions []a2x.Session,last string,pick func([]selector.
     candidate:=func(session a2x.Session)selector.Candidate{
         row:=selector.Candidate{Name:agentSessionTitle(session),Path:session.ID}
         if session.IsTerminalAttached()&&!managed{row.Disabled=true;row.Detail="In use — terminal already attached";row.DisabledReason="This session is controlled by another terminal. Choose another session or create a new one."}
-        if managed&&session.IsTerminalAttached(){row.Detail="In use — join as viewer; explicit takeover available"}
+        if session.Exclusive{row.Detail="Exclusive session — observe only"}else if managed&&session.IsTerminalAttached(){row.Detail="In use — join as viewer; explicit takeover available"}
         metadata:=strings.TrimSpace(safeAgentText(session.ProcessState+" "+session.Origin))
         if metadata!=""{if row.Detail!=""{row.Detail+=" · "};row.Detail+=metadata}
         return row

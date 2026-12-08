@@ -48,3 +48,20 @@ func TestDisconnectUnblocksRequest(t *testing.T){
     ctx,cancel:=context.WithTimeout(context.Background(),time.Second);defer cancel()
     if err:=c.Initialize(ctx);err==nil{t.Fatal("disconnect accepted")}
 }
+
+func TestExclusiveSessionRequiresCapabilityAndExplicitRequest(t *testing.T){
+    local,remote:=net.Pipe();c,err:=New(local,nil,nil);if err!=nil{t.Fatal(err)}
+    defer c.Close();defer remote.Close()
+    ctx,cancel:=context.WithTimeout(context.Background(),time.Second);defer cancel()
+    if _,err=c.OpenExclusive(ctx);err==nil{t.Fatal("unadvertised exclusive mode accepted")}
+    c.capabilities.TerminalMultiplex=&TerminalMultiplex{Version:1,ExclusiveSession:true}
+    go func(){
+        var m message;if json.NewDecoder(remote).Decode(&m)!=nil{return}
+        var p struct{Exclusive bool};json.Unmarshal(m.Params,&p)
+        if m.Method!="session.open"||!p.Exclusive{t.Error("missing exclusive request")}
+        json.NewEncoder(remote).Encode(message{Version:"2.0",ID:m.ID,Result:json.RawMessage(`{"sessionId":"exclusive"}`)})
+    }()
+    if id,err:=c.OpenExclusive(ctx);err!=nil||id!="exclusive"{t.Fatal(id,err)}
+    c.attachment=TerminalAttachment{Role:"view",ObserveOnly:true}
+    for _,takeover:=range []bool{false,true}{if err:=c.AcquireTerminal(ctx,takeover);err==nil||err.Error()!="SESSION_OBSERVE_ONLY"{t.Fatal(err)}}
+}

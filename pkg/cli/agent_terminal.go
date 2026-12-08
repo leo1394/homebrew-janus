@@ -97,7 +97,7 @@ func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,loa
     keys:=agentControlKeys{}
     keyFlush:=time.NewTimer(time.Hour);keyFlush.Stop();defer keyFlush.Stop()
     var keyPacket agentTerminalInput
-    controlNotice:=func(){role:="view";if client.CanControl(){role="control"};writeAgentControlNotice(out,role)}
+    controlNotice:=func(){if client.Attachment().ObserveOnly{fmt.Fprint(out,"\r\n[Janus: exclusive session — observe only. Ctrl-] q detaches.]\r\n");return};role:="view";if client.CanControl(){role="control"};writeAgentControlNotice(out,role)}
     defer func(){if client.Multiplex(){detach,stop:=context.WithTimeout(context.Background(),time.Second);defer stop();_ = client.DetachTerminal(detach)}}()
     output:=agentOutput{gap:func(){fmt.Fprint(out,"\r\n[Janus: output history has a gap; this is not a complete screen. Request a redraw in the agent when controlling.]\r\n")}}
     var warnedGeometry [4]int

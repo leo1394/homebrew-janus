@@ -69,7 +69,7 @@ else
     [ "$EXPECTED" = "$ACTUAL" ] || { echo 'Release checksum mismatch; installation unchanged.' >&2; exit 1; }
     mkdir "$WORK/source"
     tar -xzf "$WORK/$ASSET" -C "$WORK/source" bin/janus libexec/janus-keychain share/janus/install.sh SHA256SUMS
-    if tar -tzf "$WORK/$ASSET" | grep -qx libexec/janus-keychain-migrate; then
+    if tar -tzf "$WORK/$ASSET" | grep -Fx libexec/janus-keychain-migrate >/dev/null; then
         tar -xzf "$WORK/$ASSET" -C "$WORK/source" libexec/janus-keychain-migrate
     fi
     SOURCE=$WORK/source
