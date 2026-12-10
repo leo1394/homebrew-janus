@@ -64,7 +64,7 @@ func serveSharedBridge(ctx context.Context,input io.Reader,c *a2x.Client,gate *s
     case <-c.Done():return errors.New("agent disconnected")
     case a:=<-answers:
         gate.stop()
-        r:=map[string]any{"id":a.id,"value":a.text};if a.err!=nil{r["error"]="agent turn failed"}
+        r:=map[string]any{"id":a.id,"value":a.text};if a.err!=nil{r["error"]=a2x.PublicDiagnostic(a.err)}
         if err:=emit(r);err!=nil{return err}
     case q,ok:=<-lines:
         if !ok{return nil}
