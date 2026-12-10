@@ -230,6 +230,7 @@ func verifyConnectedAgent(ctx context.Context,s store.Store,r janus.SSHRuntime,p
     if len(expectedInstance)>0&&expectedInstance[0]!=""&&info.InstanceID!=expectedInstance[0]{return p,info,false,errors.New("authenticated identity differs from discovered instance")}
     if !legacy&&info.InstanceName!=""{name:=p.InstanceName;if name==""{name="default"};if info.InstanceName!=name{return p,info,false,errors.New("authenticated instance name does not match selected route")}}
     if !legacy{p,err=s.RegisterAuthenticatedAgent(p,pending,info.InstanceID,info.Type,expected);if err!=nil{return p,info,false,err}}
+    if !legacy&&info.InstanceID!=""&&info.Principal!=nil&&info.Principal.ID!=""{client.RecoveryStore=sessionKeychain(s.Root,p.ID,info.InstanceID,info.Principal.ID)}
     if !legacy{_ = deviceprofile.Agent(s,p,info,client.Capabilities().Terminal)}
     return p,info,legacy,nil
 }

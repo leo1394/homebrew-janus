@@ -7,7 +7,7 @@ import (
     "errors"
 )
 
-type TerminalMultiplex struct { ExclusiveSession bool `json:"exclusiveSession,omitempty"`; ReadinessVersion int `json:"readinessVersion,omitempty"`; Version int `json:"version"`; GeometryVersion int `json:"geometryVersion,omitempty"`; TakeoverPolicy string `json:"takeoverPolicy,omitempty"` }
+type TerminalMultiplex struct { ExclusiveRecoveryVersion int `json:"exclusiveRecoveryVersion,omitempty"`; ExclusiveSession bool `json:"exclusiveSession,omitempty"`; ReadinessVersion int `json:"readinessVersion,omitempty"`; Version int `json:"version"`; GeometryVersion int `json:"geometryVersion,omitempty"`; TakeoverPolicy string `json:"takeoverPolicy,omitempty"` }
 type Capabilities struct { TerminalMultiplex *TerminalMultiplex `json:"terminalMultiplex,omitempty"`; Type string `json:"type"`; Terminal bool `json:"terminal"`; MFARequired bool `json:"mfaRequired"` }
 type TerminalOptions struct { RunID string `json:"runId,omitempty"`; Mode string `json:"mode,omitempty"`; AfterSeq *uint64 `json:"afterSeq,omitempty"`; SessionID string `json:"sessionId"`; Cols int `json:"cols"`; Rows int `json:"rows"`; Term string `json:"term,omitempty"`; ColorTerm string `json:"colorTerm,omitempty"`; NoColor bool `json:"noColor"` }
 type TerminalEvent struct { Ready bool; Cols int; Rows int; RunID string; Data []byte; Exit bool; Code int; Seq uint64; LastSeq uint64; ControlChanged bool; Epoch uint64; ControllerAttachmentID string; SessionID string }

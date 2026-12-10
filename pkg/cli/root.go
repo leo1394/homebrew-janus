@@ -54,7 +54,7 @@ func New(options Options) (*cobra.Command, error) {
     root.SetFlagErrorFunc(flagError)
     root.CompletionOptions.DisableDefaultCmd = true
     version := &cobra.Command{Use:"version",Short:"Print the build version, release date and repository.",Args:cobra.NoArgs,Example:"  janus version",RunE:func(cmd *cobra.Command,args []string)error{_,err:=io.WriteString(cmd.OutOrStdout(),metadata.VersionText());return err}}
-    root.AddCommand(version)
+    root.AddCommand(version,skillCommand())
     root.AddCommand(&cobra.Command{Use:"__manpage",Hidden:true,Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{_,err:=io.WriteString(cmd.OutOrStdout(),Manpage());return err}})
     devices := &cobra.Command{Use:"devices",Short:"List saved SSH, MySQL and AI agent devices.",Long:"List device IDs, names, platform, type, reusable-connection and network status. Default: --list. JSON uses null for unknown. Listing may perform bounded network probes but never reads credentials or starts a master.",Args:cobra.NoArgs,Example:"  janus devices\n  janus devices --json"}
     var asJSON, asList, includeMobile bool

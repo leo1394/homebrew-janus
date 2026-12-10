@@ -11,7 +11,7 @@ import (
 func TestGroupedRootHelp(t *testing.T){
     s:=store.Store{Root:filepath.Join(t.TempDir(),"absent")}
     out,err:=execute(t,s,"--help");if err!=nil{t.Fatal(err)}
-    groups:=[][]string{{"connect","devices","disconnect","profile","remove","rename","rotate","spawn"},{"agent","bridge"},{"browser","credential","session"},{"install","pair"},{"help","upgrade","version"}}
+    groups:=[][]string{{"connect","devices","disconnect","profile","remove","rename","rotate","spawn"},{"agent","bridge","skill"},{"browser","credential","session"},{"install","pair"},{"help","upgrade","version"}}
     previous:=-1
     for g,group:=range groups{for i,name:=range group{
         index:=strings.Index(out,"\n  "+name+" ");if index<=previous{t.Fatalf("missing/out of order %s: %s",name,out)}

@@ -66,6 +66,37 @@ func authorize(_ reason: String, parent: pid_t) -> Bool {
 runIdentityMigration()
 #endif
 let args = CommandLine.arguments
+if args.count == 2 && args[1] == "--exclusive-recovery" {
+    do {
+        let team = try migrationTeam(currentHelperIdentifier)
+        _ = try checkedMigrationParent(getppid(), team, expectedIdentifier: "com.janus.ai.confidential.cli")
+        var pipe = stat()
+        guard fstat(STDOUT_FILENO, &pipe) == 0, pipe.st_mode & S_IFMT == S_IFIFO else { fail("private output required") }
+        let data = FileHandle.standardInput.readDataToEndOfFile()
+        guard data.count <= 32768, let q = try JSONSerialization.jsonObject(with: data) as? [String:String],
+              let account = q["account"], account.count == 64, account.allSatisfy({ $0.isHexDigit }),
+              let token = q["token"], token.utf8.count <= 4096 else { fail("invalid recovery request") }
+        let service = "com.janus.ai.exclusive-recovery.v1"
+        let keychain = try loginKeychain()
+        let existing = try item(keychain, service, account)
+        if token.isEmpty {
+            if let existing { FileHandle.standardOutput.write(try readSavedPassword(existing)) }
+        } else {
+            let secret = Data(token.utf8)
+            if let existing {
+                try secret.withUnsafeBytes { bytes in
+                    try checked(SecKeychainItemModifyAttributesAndData(existing, nil, UInt32(bytes.count), bytes.baseAddress))
+                }
+            } else {
+                let attributes: [String:Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:service,
+                    kSecAttrAccount as String:account, kSecAttrAccess as String:try makeAccess(),
+                    kSecUseKeychain as String:keychain, kSecValueData as String:secret]
+                try checked(SecItemAdd(attributes as CFDictionary,nil))
+            }
+        }
+        exit(0)
+    } catch { fail("exclusive recovery Keychain operation failed") }
+}
 if args.count == 2 && args[1] == "--database-credential" { runDatabaseCredential() }
 if args.count == 2 && args[1] == "--agenux-mfa" { runAgenuxMFA() }
 if args.count == 2 && args[1] == "--build-info" {

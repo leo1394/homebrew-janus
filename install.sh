@@ -158,6 +158,9 @@ while IFS= read -r relative; do
     mv "$PREFIX/$relative" "$STAGE/retired/$relative"
 done <<< "$RETIRED"
 SUCCESS=1
+if ! "$PREFIX/bin/janus" skill install; then
+    echo 'Agent skill registration incomplete. Retry with janus skill install.' >&2
+fi
 printf 'Installed Janus Confidential CLI %s in %s\n' "$VERSION" "$PREFIX"
 printf 'PATH: export PATH="%s/bin:$PATH"\nMANPATH (preserves system defaults): export MANPATH="%s/share/man:${MANPATH:-}"\n' "$PREFIX" "$PREFIX"
 printf 'Bash: source "%s/share/bash-completion/completions/janus"\nZsh: add "%s/share/zsh/site-functions" to fpath before compinit.\nFish: source "%s/share/fish/vendor_completions.d/janus.fish"\n' "$PREFIX" "$PREFIX" "$PREFIX"

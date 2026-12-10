@@ -50,7 +50,8 @@ func Load(ctx context.Context,path string,stderr io.Writer)(tools []a2x.SharedTo
         setup,cancel:=context.WithTimeout(ctx,15*time.Second)
         var initialized struct{ProtocolVersion string `json:"protocolVersion"`;Capabilities struct{Tools json.RawMessage `json:"tools"`} `json:"capabilities"`}
         e=client.Call(setup,"initialize",map[string]any{"protocolVersion":"2025-03-26","capabilities":map[string]any{},"clientInfo":map[string]string{"name":"janus","version":"1"}},&initialized)
-        if e==nil && (initialized.ProtocolVersion!="2025-03-26"||len(initialized.Capabilities.Tools)==0){e=errors.New("MCP protocol or tools capability unsupported")}
+        supportedVersion:=initialized.ProtocolVersion=="2025-03-26"||initialized.ProtocolVersion=="2024-11-05"
+        if e==nil && (!supportedVersion||len(initialized.Capabilities.Tools)==0){e=errors.New("MCP protocol or tools capability unsupported")}
         if e==nil{e=client.Notify("notifications/initialized",struct{}{})}
         discovered:=map[string]a2x.Tool{};cursor:=""
         for page:=0;e==nil;page++ {

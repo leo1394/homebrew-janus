@@ -18,6 +18,8 @@ macOS 14+（Apple Silicon 或 Intel）、系统 OpenSSH，以及可显示密码�
 
 ## 安装
 
+独立安装器会为 PATH 上检测到的 Agent 注册 Janus skill。通过 Homebrew 安装或后续新增 Agent 后，运行 `janus skill install`。安装器保留已有同名 skill；Janus 注册的入口会读取当前 CLI 的指南，升级后自动生效。
+
 通过 Homebrew 安装，无需本地编译：
 
 ```sh

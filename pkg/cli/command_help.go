@@ -42,7 +42,7 @@ func configureCommandHelp(root *cobra.Command){
 }
 
 func groupedCommands(root *cobra.Command)string{
-    groups:=[][]string{{"connect","devices","disconnect","profile","remove","rename","rotate","spawn"},{"agent","bridge"},{"browser","credential","session"},{"install","pair"},{"help","upgrade","version"}}
+    groups:=[][]string{{"connect","devices","disconnect","profile","remove","rename","rotate","spawn"},{"agent","bridge","skill"},{"browser","credential","session"},{"install","pair"},{"help","upgrade","version"}}
     commands:=map[string]*cobra.Command{};width:=0
     for _,cmd:=range root.Commands(){if cmd.IsAvailableCommand()||cmd.Name()=="help"{commands[cmd.Name()]=cmd;if len(cmd.Name())>width{width=len(cmd.Name())}}}
     var blocks []string

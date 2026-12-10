@@ -18,6 +18,8 @@ macOS 14+ (Apple Silicon or Intel), system OpenSSH, and a graphical login sessio
 
 ## Installation
 
+The standalone installer registers the Janus skill for supported agents found on PATH. After installing with Homebrew or adding another agent, run `janus skill install`. Existing custom skills are preserved. The skill reads its guide from the installed CLI, so upgrades take effect automatically.
+
 Install with Homebrew; no local compilation is needed:
 
 ```sh

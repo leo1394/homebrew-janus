@@ -2,6 +2,8 @@
 package a2x
 
 import (
+    "time"
+    "strings"
     "bufio"
     "context"
     "encoding/json"
@@ -18,6 +20,7 @@ type Tool struct {
     InputSchema json.RawMessage `json:"inputSchema"`
 }
 type ToolCall struct {
+    RequestID string `json:"-"`
     SessionID string `json:"sessionId"`
     Name string `json:"name"`
     Arguments json.RawMessage `json:"arguments"`
@@ -39,6 +42,8 @@ type message struct {
     Error *rpcError `json:"error,omitempty"`
 }
 type Client struct {
+    listedExclusive map[string]bool
+    RecoveryStore func(context.Context,string,string)(string,error) // empty token reads; nonempty replaces
     stream io.ReadWriteCloser
     ctx context.Context
     cancel context.CancelFunc
@@ -121,6 +126,7 @@ func (c *Client) handle(m message) {
     } else if tool,ok:=c.tools[call.Name];!ok {
         response.Error=&rpcError{-32601,"tool was not explicitly shared"}
     } else {
+        _=json.Unmarshal(m.ID,&call.RequestID)
         result,err:=tool.Call(c.ctx,call)
         if err!=nil { response.Error=&rpcError{-32000,"local tool failed"} } else {
             response.Result,err=json.Marshal(result)
@@ -158,22 +164,44 @@ func (c *Client) Initialize(ctx context.Context) error {
 }
 func (c *Client) Sessions(ctx context.Context) ([]Session,error) {
     var result struct{Sessions []Session `json:"sessions"`}
-    err:=c.Call(ctx,"session.list",struct{}{},&result);return result.Sessions,err
+    err:=c.Call(ctx,"session.list",struct{}{},&result)
+    if err==nil{listed:=map[string]bool{};for _,s:=range result.Sessions{listed[s.ID]=s.Exclusive};c.mu.Lock();c.listedExclusive=listed;c.mu.Unlock()}
+    return result.Sessions,err
 }
 func (c *Client) Open(ctx context.Context, id string) (string,error) {
-    return c.openSession(ctx,id,false)
+    return c.openSession(ctx,id,false,true)
+}
+// ResumeForViewing selects an existing session without claiming exclusive ownership.
+func (c *Client) ResumeForViewing(ctx context.Context,id string)(string,error){
+    if id==""{return "",errors.New("missing session ID")}
+    return c.openSession(ctx,id,false,false)
 }
 func (c *Client) OpenExclusive(ctx context.Context)(string,error){
     caps:=c.Capabilities();if caps.TerminalMultiplex==nil||!caps.TerminalMultiplex.ExclusiveSession{return "",errors.New("server does not support exclusive sessions")}
-    return c.openSession(ctx,"",true)
+    return c.openSession(ctx,"",true,true)
 }
-func (c *Client) openSession(ctx context.Context,id string,exclusive bool)(string,error){
+func (c *Client) openSession(ctx context.Context,id string,exclusive,allowRecovery bool)(string,error){
     method:="session.open";params:=map[string]any{}
     if exclusive{params["exclusive"]=true}
     if id!="" {method="session.resume";params["sessionId"]=id}
-    var result struct{SessionID string `json:"sessionId"`}
-    if err:=c.Call(ctx,method,params,&result);err!=nil{return "",err}
+    caps:=c.Capabilities();recoverable:=caps.TerminalMultiplex!=nil&&caps.TerminalMultiplex.ExclusiveRecoveryVersion==1
+    if recoverable&&exclusive&&c.RecoveryStore==nil{return "",errors.New("exclusive recovery storage unavailable")}
+    c.mu.Lock();listedExclusive,listed:=c.listedExclusive[id];c.mu.Unlock()
+    if allowRecovery&&recoverable&&(!listed||listedExclusive)&&id!=""&&id!=c.ActiveSession()&&c.RecoveryStore!=nil{
+        token,err:=c.RecoveryStore(ctx,id,"");if err!=nil{return "",err}
+        if token!=""{method="session.recover";params["recoveryToken"]=token}
+    }
+    var result struct{SessionID string `json:"sessionId"`;RecoveryToken string `json:"recoveryToken"`}
+    if err:=c.Call(ctx,method,params,&result);err!=nil{
+        if method=="session.recover"{var remote *rpcError;if errors.As(err,&remote)&&strings.Contains(remote.Message,"SESSION_OBSERVE_ONLY"){return "",errors.New("SESSION_OBSERVE_ONLY")};return "",errors.New("exclusive session recovery failed")}
+        if exclusive&&recoverable{return "",errors.New("exclusive session creation failed")};return "",err
+    }
     if result.SessionID=="" {return "",errors.New("server returned empty session ID")}
+    if recoverable&&(exclusive||method=="session.recover"){
+        if method=="session.recover"&&result.SessionID!=id||result.RecoveryToken==""||len(result.RecoveryToken)>4096{return "",errors.New("invalid exclusive recovery response")}
+        persist,stop:=context.WithTimeout(context.WithoutCancel(ctx),10*time.Second);defer stop()
+        if _,err:=c.RecoveryStore(persist,result.SessionID,result.RecoveryToken);err!=nil{return "",err}
+    }
     c.mu.Lock();if c.session!=result.SessionID{c.attachment=TerminalAttachment{};c.controlEpoch=0;c.controllerID="";c.controlRunID=""};c.session=result.SessionID;c.mu.Unlock();return result.SessionID,nil
 }
 func (c *Client) Send(ctx context.Context,text string) (string,error) {

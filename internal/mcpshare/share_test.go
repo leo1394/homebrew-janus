@@ -18,7 +18,7 @@ func TestMCPProcess(t *testing.T){
         if len(m.ID)==0{continue}
         var result any
         switch m.Method {
-        case "initialize":result=map[string]any{"protocolVersion":"2025-03-26","capabilities":map[string]any{"tools":map[string]any{}}}
+        case "initialize":version:=os.Getenv("TEST_MCP_PROTOCOL");if version==""{version="2025-03-26"};result=map[string]any{"protocolVersion":version,"capabilities":map[string]any{"tools":map[string]any{}}}
         case "tools/list":result=map[string]any{"tools":[]map[string]any{{"name":"visible","description":"test","inputSchema":map[string]any{"type":"object"}},{"name":"hidden","inputSchema":map[string]any{"type":"object"}}}}
         case "tools/call":var p struct{Name string};json.Unmarshal(m.Params,&p);if p.Name!="visible"{os.Exit(3)};result=map[string]any{"content":[]map[string]string{{"type":"text","text":"local result"}}}
         default:os.Exit(4)
@@ -37,6 +37,11 @@ func TestExplicitMCPSharing(t *testing.T){
     result,err:=tools[0].Call(ctx,a2x.ToolCall{SessionID:"s",Name:"visible",Arguments:json.RawMessage(`{}`)})
     if err!=nil||len(result.Content)!=1||result.Content[0].Text!="local result"{t.Fatal(result,err)}
     empty,closeEmpty,err:=Load(ctx,"",io.Discard);defer closeEmpty();if err!=nil||len(empty)!=0{t.Fatal(empty,err)}
+    t.Setenv("TEST_MCP_PROTOCOL","2024-11-05")
+    _,closeOlder,err:=Load(ctx,path,io.Discard);if err!=nil{t.Fatal(err)};closeOlder()
+    t.Setenv("TEST_MCP_PROTOCOL","unknown")
+    if _,_,err=Load(ctx,path,io.Discard);err==nil{t.Fatal("unknown MCP version accepted")}
+    t.Setenv("TEST_MCP_PROTOCOL","")
     config.Servers[0].Tools=[]string{"missing"};data,_=json.Marshal(config);os.WriteFile(path,data,0600)
     if _,_,err:=Load(ctx,path,io.Discard);err==nil{t.Fatal("missing allowlisted tool accepted")}
 }

@@ -65,3 +65,32 @@ func TestExclusiveSessionRequiresCapabilityAndExplicitRequest(t *testing.T){
     c.attachment=TerminalAttachment{Role:"view",ObserveOnly:true}
     for _,takeover:=range []bool{false,true}{if err:=c.AcquireTerminal(ctx,takeover);err==nil||err.Error()!="SESSION_OBSERVE_ONLY"{t.Fatal(err)}}
 }
+
+func TestExclusiveRecoveryAcrossConnections(t *testing.T){
+    ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+    saved:=""
+    for _,step:=range []string{"open","denied","recover"}{
+        local,remote:=net.Pipe();c,err:=New(local,nil,nil);if err!=nil{t.Fatal(err)}
+        c.capabilities.TerminalMultiplex=&TerminalMultiplex{Version:1,ExclusiveSession:true,ExclusiveRecoveryVersion:1}
+        c.RecoveryStore=func(_ context.Context,id,token string)(string,error){
+            if id!="sid"{t.Fatal("wrong session scope")};if token!=""{saved=token};return saved,nil
+        }
+        go func(step string){
+            var m message;if json.NewDecoder(remote).Decode(&m)!=nil{return}
+            var p struct{Exclusive bool;SessionID,RecoveryToken string};json.Unmarshal(m.Params,&p)
+            reply:=message{Version:"2.0",ID:m.ID}
+            if step=="open"{
+                if m.Method!="session.open"||!p.Exclusive{t.Error("exclusive open missing")}
+                reply.Result=json.RawMessage(`{"sessionId":"sid","recoveryToken":"first"}`)
+            }else{
+                if m.Method!="session.recover"||p.SessionID!="sid"||p.RecoveryToken!="first"{t.Error("invalid recovery request")}
+                if step=="denied"{reply.Error=&rpcError{-32001,"SESSION_OBSERVE_ONLY"}}else{reply.Result=json.RawMessage(`{"sessionId":"sid","recoveryToken":"second"}`)}
+            }
+            json.NewEncoder(remote).Encode(reply)
+        }(step)
+        if step=="open"{_,err=c.OpenExclusive(ctx)}else{_,err=c.Open(ctx,"sid")}
+        if step=="denied"{if err==nil||err.Error()!="SESSION_OBSERVE_ONLY"||saved!="first"||c.ActiveSession()!=""{t.Fatal("denial changed owner state")}}else if err!=nil||c.ActiveSession()!="sid"{t.Fatal("selection failed",err)}
+        remote.Close();c.Close()
+    }
+    if saved!="second"{t.Fatal("credential did not rotate")}
+}

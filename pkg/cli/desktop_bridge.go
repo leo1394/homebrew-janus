@@ -5,6 +5,7 @@ import (
     "context"
     "encoding/json"
     "encoding/base64"
+    "github.com/leo1394/homebrew-janus/internal/mcpshare"
     "errors"
     "sync"
     "time"
@@ -18,7 +19,8 @@ import (
 // One process owns one authenticated device. Requests run serially and deltas
 // are emitted while task.send is awaiting the authoritative final response.
 func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
-    return &cobra.Command{Use:"bridge [ID|NAME]",Short:"Bridge desktop clients to authenticated A2X agent sessions.",Long:"Exchange newline-delimited JSON over stdin/stdout for desktop client integration. Without a target, list saved A2X agent devices as JSON. With an ID or name, connect to a verified A2X agent using the existing SSH and native authentication flow.\n\nSupports sessions, projects, history, model and skill discovery, skill installation, and streaming messages, subject to server capabilities. One device is connected per bridge process.",Example:"  janus bridge\n  janus bridge my-agent",Args:cobra.MaximumNArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
+    var share string
+    command:=&cobra.Command{Use:"bridge [ID|NAME]",Short:"Bridge desktop clients to authenticated A2X agent sessions.",Long:"Exchange newline-delimited JSON over stdin/stdout for desktop client integration. Without a target, list saved A2X agent devices as JSON. With an ID or name, connect to a verified A2X agent using the existing SSH and native authentication flow.\n\nSupports sessions, projects, history, model and skill discovery, skill installation, and streaming messages, subject to server capabilities. One device is connected per bridge process.",Example:"  janus bridge\n  janus bridge my-agent",Args:cobra.MaximumNArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
         rows,err:=s.List();if err!=nil{return err}
         enc:=json.NewEncoder(cmd.OutOrStdout())
         if len(args)==0{
@@ -31,9 +33,15 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
         stream,err:=transport.Agenux(cmd.Context(),p);if err!=nil{return err};defer stream.Close()
         var mu sync.Mutex
         emit:=func(value any)error{mu.Lock();defer mu.Unlock();return enc.Encode(value)}
-        client,err:=a2x.New(stream,nil,func(d a2x.Delta){emit(map[string]any{"event":"delta","session":d.SessionID,"text":d.Text,"phase":d.Phase})});if err!=nil{return err};defer client.Close()
+        tools,closeTools,err:=mcpshare.Load(cmd.Context(),share,cmd.ErrOrStderr());if err!=nil{return err};defer closeTools()
+        gate:=newSharedTurn(tools,emit)
+        client,err:=a2x.New(stream,tools,func(d a2x.Delta){emit(map[string]any{"event":"delta","session":d.SessionID,"text":d.Text,"phase":d.Phase})});if err!=nil{return err};defer client.Close()
         p,info,legacy,err:=verifyConnectedAgent(cmd.Context(),s,r,p,client,false,"");if err!=nil{return err}
         if legacy{return errors.New("此设备未提供可验证的 Agent 身份")}
+        if share!=""{
+            if len(tools)==0||!info.Capabilities.ClientTools{return errors.New("remote clientTools or local allowlist unavailable")}
+            return serveSharedBridge(cmd.Context(),cmd.InOrStdin(),client,gate,emit,info.Methods)
+        }
         history:=false
         for _,method:=range info.Methods{if method=="session.history"{history=true}}
         ctx,stop:=context.WithTimeout(cmd.Context(),30*time.Second)
@@ -58,7 +66,7 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
         for {
             var line []byte
             select{case <-client.Done():return errors.New("远端设备已断开");case data,ok:=<-lines:if !ok{return scanner.Err()};line=data}
-            var q struct{ID,Method,Session,Text,Name,Project,Query,Source string;Before *int; Model json.RawMessage; Images json.RawMessage; Params json.RawMessage; Archived *bool}
+            var q struct{ID,Method,Session,Text,Name,Project,Query,Source string;Before *int; Model json.RawMessage; Images json.RawMessage; Params json.RawMessage; Archived *bool; Exclusive bool}
             if err=json.Unmarshal(line,&q);err!=nil{return err}
             ctx,stop:=context.WithTimeout(cmd.Context(),10*time.Minute)
             var value any
@@ -67,7 +75,7 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
                 if q.Archived==nil{value,err=client.Sessions(ctx)}else{var result struct{Sessions []a2x.Session `json:"sessions"`};err=client.Call(ctx,"session.list",map[string]bool{"archived":*q.Archived},&result);value=result.Sessions}
             case "open":
                 var id string
-                if q.Project!=""{
+                if q.Exclusive{if q.Project!=""||q.Session!=""{err=errors.New("exclusive open requires a new session");break};id,err=client.OpenExclusive(ctx)}else if q.Project!=""{
                     var opened struct{SessionID string `json:"sessionId"`}
                     err=client.Call(ctx,"session.open",map[string]string{"project":q.Project},&opened);id=opened.SessionID
                 }else{id,err=client.Open(ctx,q.Session)}
@@ -84,7 +92,13 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
             case "terminal.open":
                 var options a2x.TerminalOptions
                 if json.Unmarshal(q.Params,&options)!=nil||options.SessionID==""{err=errors.New("terminal.open requires params.sessionId and terminal dimensions");break}
-                if client.ActiveSession()!=options.SessionID{_,err=client.Open(ctx,options.SessionID);if err!=nil{break}}
+                if client.ActiveSession()!=options.SessionID{
+                    if options.Mode=="view"{_,err=client.ResumeForViewing(ctx,options.SessionID)}else{
+                        _,err=client.Open(ctx,options.SessionID)
+                        if err!=nil&&err.Error()=="SESSION_OBSERVE_ONLY"{options.Mode="view";_,err=client.ResumeForViewing(ctx,options.SessionID)}
+                    }
+                    if err!=nil{break}
+                }
                 if err=forwardTerminal();err!=nil{break}
                 err=client.OpenTerminalWithOptions(ctx,options);value=client.Attachment()
             case "terminal.input","terminal.resize","terminal.control.acquire","terminal.control.release","terminal.detach","terminal.read","session.stop":
@@ -133,6 +147,8 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
             if err=emit(reply);err!=nil{return err}
         }
     }}
+    command.Flags().StringVar(&share,"share-mcp","","Share exact local MCP tools in a new desktop session")
+    return command
 }
 
 func bridgeMethods(advertised ...[]string)[]string{all:=[]string{"sessions","open","project.list","project.create","project.archive","project.delete","session.archive","session.rename","session.delete","skill.search","skill.install","catalog","history","send","terminal.open","terminal.input","terminal.resize","terminal.control.acquire","terminal.control.release","terminal.detach","terminal.read","session.stop","session.discover","session.import","session.external.list","session.external.attach"};if len(advertised)==0{return all};result:=[]string{};for _,method:=range all{if bridgeMethodAvailable(method,advertised[0]){result=append(result,method)}};return result}
