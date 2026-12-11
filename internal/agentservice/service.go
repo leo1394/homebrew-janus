@@ -26,7 +26,7 @@ import (
 type Remote interface { Call(context.Context,string,any,any)error; Done()<-chan struct{} }
 type Request struct { InstanceID string `json:"instanceId,omitempty"`; Method string `json:"method"`; Params json.RawMessage `json:"params"`; GrantID string `json:"grantId,omitempty"`; Credential string `json:"credential,omitempty"` }
 type Response struct { Code int `json:"code,omitempty"`; OK bool `json:"ok"`; Result json.RawMessage `json:"result,omitempty"`; Error string `json:"error,omitempty"` }
-type Credential struct { LocalOwnerUID *uint32 `json:"localOwnerUid,omitempty"`; GrantID string `json:"grantId"`; Credential string `json:"credential"`; InstanceID string `json:"instanceId"` }
+type Credential struct { PrincipalID string `json:"principalId,omitempty"`; ActorID string `json:"actorId,omitempty"`; Profile string `json:"profile,omitempty"`; ExpiresAt int64 `json:"expiresAt,omitempty"`; LocalOwnerUID *uint32 `json:"localOwnerUid,omitempty"`; GrantID string `json:"grantId"`; Credential string `json:"credential"`; InstanceID string `json:"instanceId"` }
 func decode(data []byte,out any)error{
     d:=json.NewDecoder(bytes.NewReader(data));d.DisallowUnknownFields();if err:=d.Decode(out);err!=nil{return errors.New("invalid parameters")};var extra any;if d.Decode(&extra)!=io.EOF{return errors.New("trailing JSON")};return nil
 }

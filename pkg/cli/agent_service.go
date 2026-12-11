@@ -23,6 +23,7 @@ func serviceJSON(cmd *cobra.Command,response agentservice.Response,err error)err
     if writeErr:=json.NewEncoder(cmd.OutOrStdout()).Encode(response);writeErr!=nil{return errors.Join(err,writeErr)}
     if !response.OK{return errors.New(response.Error)};return nil
 }
+func grantMetadata(credential agentservice.Credential,output string)(json.RawMessage,error){return json.Marshal(map[string]any{"grantId":credential.GrantID,"instanceId":credential.InstanceID,"principalId":credential.PrincipalID,"actorId":credential.ActorID,"profile":credential.Profile,"expiresAt":credential.ExpiresAt,"credentialFile":output})}
 func addAgentServiceCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime){
     var directory,instanceName,delegateDirectory string
     var registerInstance bool
@@ -84,12 +85,18 @@ func addAgentServiceCommands(root *cobra.Command,s store.Store,r janus.SSHRuntim
             if revokeErr!=nil||!revoked.OK{return serviceJSON(cmd,agentservice.Response{},fmt.Errorf("credential file not written; revoke grant %s manually",credential.GrantID))}
             return serviceJSON(cmd,agentservice.Response{},errors.New("credential file not written; grant revoked"))
         }
-        result,_:=json.Marshal(map[string]string{"grantId":credential.GrantID,"instanceId":credential.InstanceID,"credentialFile":output})
+        result,_:=grantMetadata(credential,output)
         return serviceJSON(cmd,agentservice.Response{OK:true,Result:result},nil)
     }}
     create.Flags().StringVar(&grantDir,"directory","","Connection service directory");create.Flags().StringVar(&actor,"actor-id","","Delegated actor identity");create.Flags().StringVar(&output,"credential-out","","New credential file in an existing private directory")
     create.Flags().StringVar(&profile,"profile","pi-report","Administrator-registered profile name (never a command or path)")
     create.Flags().IntVar(&ttl,"ttl-seconds",3600,"Grant lifetime (1..86400 seconds)");create.Flags().IntVar(&concurrent,"max-concurrent",1,"Concurrent tasks (1..8)")
+    var inspectFile string
+    inspect:=&cobra.Command{Use:"inspect",Short:"Read cached public grant metadata; remote authorization is checked on every delegated call.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{
+        c,err:=agentservice.ReadCredential(inspectFile);if err!=nil{return serviceJSON(cmd,agentservice.Response{},err)}
+        result,err:=grantMetadata(c,inspectFile);return serviceJSON(cmd,agentservice.Response{OK:true,Result:result},err)
+    }}
+    inspect.Flags().StringVar(&inspectFile,"credential-file","","Original private grant file");grant.AddCommand(inspect)
     var revokeDir string
     revoke:=&cobra.Command{Use:"revoke GRANT_ID",Short:"Revoke a grant as owner.",Args:cobra.ExactArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
         params,_:=json.Marshal(map[string]string{"grantId":args[0]});response,err:=agentservice.Call(cmd.Context(),revokeDir,true,agentservice.Request{Method:"grant.revoke",Params:params});return serviceJSON(cmd,response,err)

@@ -34,7 +34,7 @@ func(f *serviceFixture)Agenux(ctx context.Context,p janus.Profile)(io.ReadWriteC
             }
             if failure==""{switch m.Method{
             case "agent.info":result=map[string]string{"instanceId":"instance-test","type":f.infoType}
-            case "grant.create":next++;id:=fmt.Sprint(next);grants[id]="secret-"+id;result=map[string]string{"grantId":id,"credential":grants[id],"instanceId":"instance-test"}
+            case "grant.create":next++;id:=fmt.Sprint(next);grants[id]="secret-"+id;result=map[string]any{"grantId":id,"credential":grants[id],"instanceId":"instance-test","actorId":"reporter","principalId":"principal-test","profile":"pi-report","expiresAt":int64(1900000000000)}
             case "grant.revoke":var p struct{GrantID string};json.Unmarshal(m.Params,&p);delete(grants,p.GrantID)
             case "delegated.call":
                 var p struct{GrantID,Credential,Method string;Params json.RawMessage};json.Unmarshal(m.Params,&p)
@@ -90,6 +90,8 @@ func TestAgentServiceLocalEndToEnd(t *testing.T){
     credentialPath:=filepath.Join(base,"actor.json")
     created,err:=run("","agent","grant","create","--directory",directory,"--actor-id","reporter","--credential-out",credentialPath);if err!=nil||!created.OK{t.Fatal(created,err)}
     credential,err:=agentservice.ReadCredential(credentialPath);if err!=nil{t.Fatal(err)}
+    inspected,err:=run("","agent","grant","inspect","--credential-file",credentialPath);if err!=nil||!bytes.Equal(created.Result,inspected.Result){t.Fatal("grant reference readback failed",err)}
+    if credential.PrincipalID!="principal-test"||credential.ActorID!="reporter"||credential.Profile!="pi-report"||credential.ExpiresAt!=1900000000000||!bytes.Contains(created.Result,[]byte(`"principalId":"principal-test"`)){t.Fatal("issued binding metadata missing")}
     httpCommand,err:=New(Options{Store:s,Runtime:r});if err!=nil{t.Fatal(err)}
     httpCtx,httpCancel:=context.WithCancel(ctx);defer httpCancel();httpCommand.SetContext(httpCtx)
     httpReady:=&httpReadyWriter{url:make(chan string,1)};httpCommand.SetOut(httpReady);httpCommand.SetErr(io.Discard);httpCommand.SetArgs([]string{"agent","a2x","--directory",directory,"--credential-file",credentialPath})
