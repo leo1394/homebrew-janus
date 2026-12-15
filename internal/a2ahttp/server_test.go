@@ -103,3 +103,24 @@ func TestCardRepresentationTimestamp(t *testing.T){
     a.cardMu.Lock();a.cardModified=before.Add(-time.Hour);a.cardMu.Unlock();name="changed"
     changed:=get();newStamp,err:=http.ParseTime(changed.Header().Get("Last-Modified"));if err!=nil||newStamp.Before(before)||changed.Header().Get("ETag")==first.Header().Get("ETag"){t.Fatal(changed.Header(),err)}
 }
+
+func TestConsumerCredentialsAndRoutesStayOutsideDelegation(t *testing.T){
+    a:=fixture(func(context.Context,string,json.RawMessage)(agentservice.Response,error){
+        t.Fatal("consumer request reached delegate")
+        return agentservice.Response{},nil
+    })
+    for _,tc:=range []struct{method,path,authorization string;status int}{
+        {"POST","/rpc","DPoP private-grant",401},
+        {"POST","/oauth/token","Bearer private-grant",404},
+        {"POST","/v1/sessions","Bearer private-grant",404},
+        {"POST","/v1/sessions/example/messages","Bearer private-grant",404},
+        {"GET","/v1/sessions/example/events","Bearer private-grant",404},
+    }{
+        r:=httptest.NewRequest(tc.method,a.URL+tc.path,strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{}}`))
+        r.Header.Set("Content-Type","application/json")
+        r.Header.Set("Authorization",tc.authorization)
+        r.Header.Set("DPoP","test-proof")
+        w:=httptest.NewRecorder();a.ServeHTTP(w,r)
+        if w.Code!=tc.status{t.Errorf("%s %s: got %d, want %d",tc.method,tc.path,w.Code,tc.status)}
+    }
+}

@@ -7,6 +7,7 @@ type Candidate struct {
 	Detail string
 	Tag    string
 	ShowAvailability bool
+	Checked bool
 	Disabled bool
 	DisabledReason string
 }
@@ -15,6 +16,12 @@ type Prompt struct {
 	Title                string
 	ConfirmationLabel    string
 	EmptySelectionNotice string
+}
+
+type Action struct {
+	Key     rune
+	Label   string
+	Confirm bool
 }
 
 type pickerMode uint8
@@ -50,6 +57,8 @@ const (
 )
 
 type pickerState struct {
+	actions      []Action
+	action       Action
 	candidates   []Candidate
 	cursor       int
 	selected     []bool
@@ -79,6 +88,9 @@ func newPickerStateWithOptions(candidates []Candidate, prompt Prompt, cardinalit
 }
 
 func (s *pickerState) handle(input key) {
+	if len(s.actions) > 0 && s.handleAction(input) {
+		return
+	}
 	if s.mode == modeConfirming {
 		s.handleConfirmation(input)
 		return
@@ -104,6 +116,40 @@ func (s *pickerState) handle(input key) {
 	case keyRune:
 		s.handlePickerRune(input.rune)
 	}
+}
+
+func (s *pickerState) handleAction(input key) bool {
+	if s.mode == modeConfirming {
+		switch {
+		case input.kind == keyRune && (input.rune == 'y' || input.rune == 'Y'):
+			s.mode = modeConfirmed
+		case input.kind == keyEscape || input.kind == keyEnter || input.kind == keyRune && (input.rune == 'n' || input.rune == 'N'):
+			s.mode = modePicking
+			s.action = Action{}
+		}
+		return true
+	}
+	if input.kind == keyEnter {
+		s.toggleCurrent()
+		return true
+	}
+	for _, action := range s.actions {
+		if input.kind != keyRune || input.rune != action.Key {
+			continue
+		}
+		if action.Confirm && s.selectedCount() == 0 {
+			s.notice = s.prompt.EmptySelectionNotice
+			return true
+		}
+		s.notice = ""
+		s.action = action
+		s.mode = modeConfirmed
+		if action.Confirm {
+			s.mode = modeConfirming
+		}
+		return true
+	}
+	return false
 }
 
 func (s *pickerState) handlePickerRune(value rune) {

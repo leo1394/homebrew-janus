@@ -4,6 +4,7 @@ import (
     "fmt"
     "bufio"
     "io"
+    "slices"
     "strconv"
     "strings"
 )
@@ -72,10 +73,18 @@ func(m *terminalModes)sequence(s string)error{
             n,e:=strconv.Atoi(v);if e!=nil||!terminalPrivateMode(n){continue}
             if final=='s'||final=='r'{return nil} // Do not overwrite our saved baseline.
             // Kitty stacks are per screen. Balance before changing screens.
-            if n==47||n==1047||n==1049{if err:=m.keyboardRestore();err!=nil{return err}}
+            screen:=n==47||n==1047||n==1049
+            if screen{if err:=m.keyboardRestore();err!=nil{return err}}
             if !m.saved[n]{
                 if !terminalInputMode(n){if err:=m.emit(fmt.Sprintf("\x1b[?%ds",n));err!=nil{return err}}
                 m.saved[n]=true;m.order=append(m.order,n)
+            }
+            // Restore the host screen before the agent prints its exit summary.
+            // A later restore can move iTerm2's cursor back over those lines.
+            if screen&&final=='l'{
+                s+=fmt.Sprintf("\x1b[?%dr",n)
+                delete(m.saved,n)
+                m.order=slices.DeleteFunc(m.order,func(mode int)bool{return mode==n})
             }
         }
     }

@@ -50,10 +50,18 @@ func (c *Client) OpenTerminalWithOptions(ctx context.Context,options TerminalOpt
 }
 func (c *Client) TerminalInput(data []byte)error{return c.TerminalInputEpoch(data,c.Attachment().Epoch)}
 func (c *Client) TerminalInputEpoch(data []byte,epoch uint64)error{
+    params,err:=c.terminalInputParams(data,epoch);if err!=nil{return err}
+    return c.Notify("terminal.input",params)
+}
+func (c *Client) WriteTerminalInput(ctx context.Context,data []byte,epoch uint64)error{
+    params,err:=c.terminalInputParams(data,epoch);if err!=nil{return err}
+    return c.Call(ctx,"terminal.input",params,nil)
+}
+func (c *Client) terminalInputParams(data []byte,epoch uint64)(map[string]any,error){
     c.mu.Lock();id:=c.session;c.mu.Unlock()
     params:=map[string]any{"sessionId":id,"data":base64.StdEncoding.EncodeToString(data)}
-    if c.Multiplex(){a:=c.Attachment();if a.Role!="control"{return errors.New("READ_ONLY_ATTACHMENT")};if a.Epoch!=epoch{return errors.New("STALE_CONTROL")};params["attachmentId"]=a.AttachmentID;params["epoch"]=epoch}
-    return c.Notify("terminal.input",params)
+    if c.Multiplex(){a:=c.Attachment();if a.Role!="control"{return nil,errors.New("READ_ONLY_ATTACHMENT")};if a.Epoch!=epoch{return nil,errors.New("STALE_CONTROL")};params["attachmentId"]=a.AttachmentID;params["epoch"]=epoch}
+    return params,nil
 }
 func (c *Client) TerminalResize(cols,rows int)error{
     c.mu.Lock();id:=c.session;c.mu.Unlock()

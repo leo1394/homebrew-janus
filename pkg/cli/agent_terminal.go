@@ -9,10 +9,12 @@ import (
     "os/signal"
     "regexp"
     "strconv"
+    "strings"
     "syscall"
     "time"
 
     "github.com/leo1394/homebrew-janus/internal/a2x"
+    "github.com/leo1394/homebrew-janus/internal/terminal"
     "github.com/spf13/cobra"
     "golang.org/x/sys/unix"
     "golang.org/x/term"
@@ -23,9 +25,10 @@ func agentTTY(cmd *cobra.Command)(*os.File,*os.File,bool){
 }
 // Poll instead of leaving a goroutine blocked in stdin after remote exit. The
 // caller owns stdin; never close it or change its file-status flags.
+const terminalReadSize=8192
 type agentTerminalInput struct{data []byte;epoch uint64;control bool}
 func readTerminal(ctx context.Context,in *os.File,ch chan<- agentTerminalInput,failed chan<- error,client *a2x.Client){
-    buffer:=make([]byte,8192)
+    buffer:=make([]byte,terminalReadSize)
     for ctx.Err()==nil{
         fds:=[]unix.PollFd{{Fd:int32(in.Fd()),Events:unix.POLLIN}}
         count,err:=unix.Poll(fds,100);if err==unix.EINTR{continue};if err!=nil{select{case failed<-err:case <-ctx.Done():};return};if count==0{continue}
@@ -75,10 +78,19 @@ func terminalInputBaseline(in,out *os.File)(map[int]bool,[]byte){
     }
     return baseline,pending
 }
-func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,loading ...func())(err error){
+func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,device string,loading ...func())(err error){
     events,err:=client.TerminalEvents();if err!=nil{return err}
     cols,rows,err:=term.GetSize(int(out.Fd()));if err!=nil{return err}
     state,err:=term.MakeRaw(int(in.Fd()));if err!=nil{return err}
+    var exitCode *int
+    defer func(){
+        if err==nil&&exitCode!=nil{
+            name:=strings.Join(strings.Fields(safeAgentText(device))," ")
+            session:=strings.Join(strings.Fields(safeAgentText(client.ActiveSession()))," ")
+            style:=terminal.New(out)
+            _,err=fmt.Fprintf(out,"\n[Janus] Session %s ended on %s.\n",style.Success(session),style.Success(name))
+        }
+    }()
     defer func(){err=errors.Join(err,term.Restore(int(in.Fd()),state))}()
     ctx,cancel:=signal.NotifyContext(ctx,syscall.SIGTERM,syscall.SIGHUP,syscall.SIGINT);defer cancel()
     otherKeys,earlyInput:=terminalModifierBaseline(in,out)
@@ -106,11 +118,46 @@ func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,loa
     writeOutput:=func(event a2x.TerminalEvent)error{stopLoading();request,stop:=context.WithTimeout(ctx,5*time.Second);defer stop();return output.event(request,client,event,modes)}
     var transportErr error
     failedWrite:=func(err error){transportErr=err;input=nil;resize=nil;client.Close()}
-    var exitCode *int
+    // A wheel gesture can produce hundreds of small reads. Allow one managed
+    // input RPC at a time, batching subsequent bytes while still draining output.
+    var pendingInput agentTerminalInput
+    var inputAck chan error
+    var sentEpoch uint64
+    queueInput:=func(data []byte,epoch uint64){
+        if len(data)==0||transportErr!=nil{return}
+        if !client.Multiplex(){
+            if err:=client.TerminalInputEpoch(data,epoch);err!=nil{failedWrite(err)}
+            return
+        }
+        if pendingInput.epoch!=epoch{pendingInput=agentTerminalInput{epoch:epoch}}
+        pendingInput.data=append(pendingInput.data,data...)
+    }
     var exitLastSeq uint64
     finish:=func(code int)error{if client.Multiplex()&&exitLastSeq>output.last{request,stop:=context.WithTimeout(ctx,5*time.Second);defer stop();replay,readErr:=client.ReadTerminal(request,output.last);if readErr!=nil{output.gap()}else if err:=output.replay(replay,modes);err!=nil{return err};if output.last<exitLastSeq{output.gap()}};if code!=0{return fmt.Errorf("remote terminal exited with status %d",code)};return nil}
     for {
+        if inputAck==nil&&len(pendingInput.data)>0&&transportErr==nil{
+            packet:=pendingInput
+            pendingInput=agentTerminalInput{}
+            if client.CanControl()&&packet.epoch==client.Attachment().Epoch{
+                sentEpoch=packet.epoch
+                inputAck=make(chan error,1)
+                go func(ack chan<- error){
+                    request,stop:=context.WithTimeout(ctx,10*time.Second);defer stop()
+                    ack<-client.WriteTerminalInput(request,packet.data,packet.epoch)
+                }(inputAck)
+            }
+        }
+        // Backpressure stdin once one read's worth is queued. Never drop or
+        // retry bytes: the remote PTY may already have accepted them.
+        nextInput:=input
+        if len(pendingInput.data)>=terminalReadSize{nextInput=nil}
         select {
+        case err:=<-inputAck:
+            inputAck=nil
+            if err!=nil&&client.CanControl()&&sentEpoch==client.Attachment().Epoch{
+                if reason,rejected:=a2x.SessionRejection(err);rejected{err=fmt.Errorf("terminal input rejected: %s",reason)}
+                failedWrite(err)
+            }
         case err:=<-opened:
             if err!=nil{return err};opened=nil
             if client.Multiplex(){output.start(client.Attachment());stopLoading();controlNotice()}
@@ -125,9 +172,10 @@ func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,loa
                 if opened!=nil&&client.Multiplex(){pendingBytes+=len(event.Data);if pendingBytes>4<<20||len(pendingOutput)>=8192{return errors.New("early terminal output exceeds limit")};pendingOutput=append(pendingOutput,event)}else if err:=writeOutput(event);err!=nil{return err}
             }
             if event.Exit{exitCode=&event.Code;exitLastSeq=event.LastSeq;if opened==nil{return finish(event.Code)}}
-        case packet:=<-input:
+        case packet:=<-nextInput:
             data:=packet.data
             if client.Multiplex(){
+                if keyPacket.epoch!=packet.epoch{keys.sequence=nil}
                 keyPacket=packet
                 if !keyFlush.Stop(){select{case <-keyFlush.C:default:}}
                 keyFlush.Reset(250*time.Millisecond)
@@ -142,10 +190,10 @@ func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,loa
                     if actionErr!=nil{fmt.Fprintf(out,"\r\n[Janus: %s]\r\n",safeAgentText(actionErr.Error()))}
                 }
             }
-            if len(data)>0&&client.CanControl(){if err:=client.TerminalInputEpoch(data,packet.epoch);err!=nil{if client.Multiplex()&&(!client.CanControl()||packet.epoch!=client.Attachment().Epoch){continue};failedWrite(err)}}
+            queueInput(data,packet.epoch)
         case <-keyFlush.C:
             data:=keys.flush(keyPacket.control&&keyPacket.epoch==client.Attachment().Epoch&&client.CanControl())
-            if len(data)>0{if err:=client.TerminalInputEpoch(data,keyPacket.epoch);err!=nil{failedWrite(err)}}
+            queueInput(data,keyPacket.epoch)
         case err:=<-failed:return err
         case <-resize:
             if opened==nil{if c,r,e:=term.GetSize(int(out.Fd()));e==nil&&client.CanControl(){if err:=client.TerminalResize(c,r);err!=nil{failedWrite(err)}}}

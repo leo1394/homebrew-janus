@@ -55,7 +55,7 @@ func connectAgentFlow(cmd *cobra.Command,s store.Store,r janus.SSHRuntime,p janu
     opened,stop:=context.WithTimeout(cmd.Context(),30*time.Second)
     exclusive,_:=cmd.Flags().GetBool("exclusive");if exclusive{session,err=client.OpenExclusive(opened)}else{session,err=client.Open(opened,session)};stop();if err!=nil{return err}
     if err:=s.SetSession(p.ID,session);err!=nil{return err}
-    if isTTY{return runAgentTerminal(cmd.Context(),client,ttyIn,ttyOut,loading)}
+    if isTTY{return runAgentTerminal(cmd.Context(),client,ttyIn,ttyOut,p.Name,loading)}
     fmt.Fprintf(cmd.ErrOrStderr(),"Agent session %s. Enter a message; /exit closes this client.\n",safeAgentText(session))
     scanner:=bufio.NewScanner(cmd.InOrStdin());scanner.Buffer(make([]byte,4096),1<<20)
     for scanner.Scan(){
@@ -171,13 +171,18 @@ func currentLastSession(sessions []a2x.Session,last string)string{
     for _,session:=range sessions{if session.ID==last{return last}};return ""
 }
 
-func chooseAgentSession(sessions []a2x.Session,last string,pick func([]selector.Candidate)(selector.Candidate,bool,error),multiplex ...bool)(string,error){
-    managed:=len(multiplex)>0&&multiplex[0]
+func validateAgentSessions(sessions []a2x.Session)error{
     seen:=map[string]bool{}
     for _,session:=range sessions {
-        if session.ID=="" || len(session.ID)>1024 || safeAgentText(session.ID)!=session.ID || strings.ContainsAny(session.ID,"\n\t") || seen[session.ID] {return "",errors.New("invalid server session ID")}
+        if session.ID=="" || len(session.ID)>1024 || safeAgentText(session.ID)!=session.ID || strings.ContainsAny(session.ID,"\n\t") || seen[session.ID] {return errors.New("invalid server session ID")}
         seen[session.ID]=true
     }
+    return nil
+}
+
+func chooseAgentSession(sessions []a2x.Session,last string,pick func([]selector.Candidate)(selector.Candidate,bool,error),multiplex ...bool)(string,error){
+    managed:=len(multiplex)>0&&multiplex[0]
+    if err:=validateAgentSessions(sessions);err!=nil{return "",err}
     if len(sessions)==0{return "",nil}
     if len(sessions)==1&&!sessions[0].IsTerminalAttached(){return sessions[0].ID,nil}
     last=currentLastSession(sessions,last)
@@ -198,7 +203,7 @@ func chooseAgentSession(sessions []a2x.Session,last string,pick func([]selector.
     selected,ok,err:=pick(candidates)
     if err!=nil{return "",fmt.Errorf("session selector: %w; use --empty to create a session",err)}
     if !ok{return "",errors.New("session selection cancelled")}
-    if selected.Path!=""&&!seen[selected.Path]{return "",errors.New("unknown selected session")}
+    if selected.Path!=""&&currentLastSession(sessions,selected.Path)==""{return "",errors.New("unknown selected session")}
     for _,session:=range sessions{if session.ID==selected.Path&&session.IsTerminalAttached()&&!managed{return "",errors.New("session is controlled by another terminal")}}
     return selected.Path,nil
 }

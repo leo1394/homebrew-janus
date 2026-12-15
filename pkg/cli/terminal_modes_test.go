@@ -17,6 +17,8 @@ func TestTerminalModesScopedRecovery(t *testing.T){
         {"unfinished CSI discarded","\x1b[>7u\x1b[?1006","\x1b[>7u\x1b[<1u"},
         {"unfinished OSC cancelled","\x1b[>7u\x1b]unfinished","\x1b[>7u\x1b]unfinished\x18\x1b\\\x1b[<1u"},
         {"screen stack balanced before leaving","\x1b[?1049h\x1b[>7u\x1b[?1049l","\x1b[?1049s\x1b[?1049h\x1b[>7u\x1b[<1u\x1b[?1049l\x1b[?1049r"},
+        {"summary stays on main screen","\x1b[?1049hTUI\x1b[?1049lToken usage\r\nResume\r\n","\x1b[?1049s\x1b[?1049hTUI\x1b[?1049l\x1b[?1049rToken usage\r\nResume\r\n"},
+        {"screen reentered before disconnect","\x1b[?47h\x1b[?47lmain\x1b[?47h","\x1b[?47s\x1b[?47h\x1b[?47l\x1b[?47rmain\x1b[?47s\x1b[?47h\x1b[?47r"},
     }
     for _,tt:=range tests{t.Run(tt.name,func(t *testing.T){
         for step:=1;step<=len(tt.input);step++{

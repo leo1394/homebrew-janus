@@ -6,6 +6,20 @@ import (
     "strconv"
 )
 var a2aCodePattern=regexp.MustCompile(`^A2A (-[0-9]{5})(?: |$)`)
+
+// Only a server reply establishes that an individual operation was rejected.
+// A transport failure leaves the outcome unknown and must stop the batch.
+func SessionRejection(err error)(string,bool){
+    var remote *rpcError
+    if !errors.As(err,&remote){return "",false}
+    switch remote.Message{
+    case "Session busy":return "Session busy",true
+    case "SESSION_OBSERVE_ONLY":return "Observe only",true
+    case "SESSION_NOT_FOUND":return "Session not found",true
+    }
+    return "Operation rejected",true
+}
+
 // Preserve machine-readable protocol codes, never remote error messages/data:
 // a remote exception may contain a credential, user prompt or internal path.
 func SafeErrorCode(err error)int{

@@ -27,18 +27,22 @@ func configureCommandHelp(root *cobra.Command){
         if cmd!=root && cmd.HasSubCommands() && !cmd.Runnable(){
             cmd.Args=func(cmd *cobra.Command,args []string)error{
                 if len(args)==0{return nil}
-                message:=fmt.Sprintf("unknown command %q for %q",args[0],cmd.CommandPath())
-                if !cmd.DisableSuggestions{
-                    if cmd.SuggestionsMinimumDistance<=0{cmd.SuggestionsMinimumDistance=2}
-                    if suggestions:=cmd.SuggestionsFor(args[0]);len(suggestions)>0{message+="\n\nDid you mean this?\n\t"+strings.Join(suggestions,"\n\t")}
-                }
-                return fmt.Errorf("%s",message)
+                return unknownSubcommand(cmd,args[0])
             }
             cmd.RunE=func(cmd *cobra.Command,args []string)error{return cmd.Help()}
         }
         for _,child:=range cmd.Commands(){visit(child)}
     }
     visit(root)
+}
+
+func unknownSubcommand(cmd *cobra.Command,word string)error{
+    message:=fmt.Sprintf("unknown command %q for %q",word,cmd.CommandPath())
+    if !cmd.DisableSuggestions{
+        if cmd.SuggestionsMinimumDistance<=0{cmd.SuggestionsMinimumDistance=2}
+        if suggestions:=cmd.SuggestionsFor(word);len(suggestions)>0{message+="\n\nDid you mean this?\n\t"+strings.Join(suggestions,"\n\t")}
+    }
+    return fmt.Errorf("%s",message)
 }
 
 func groupedCommands(root *cobra.Command)string{

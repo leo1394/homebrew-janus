@@ -64,6 +64,23 @@ func SelectOne(ctx context.Context, in *os.File, out io.Writer, prompt Prompt, c
 }
 
 func selectCandidates(ctx context.Context, in *os.File, out io.Writer, prompt Prompt, cardinality selectionCardinality, candidates []Candidate) (selected []Candidate, confirmed bool, err error) {
+	return runPicker(ctx, in, out, newPickerStateWithOptions(candidates, prompt, cardinality))
+}
+
+func SelectAction(ctx context.Context, in *os.File, out io.Writer, prompt Prompt, candidates []Candidate, actions []Action) ([]Candidate, rune, error) {
+	state := newPickerStateWithOptions(candidates, prompt, selectionMany)
+	state.actions = actions
+	for i, candidate := range candidates {
+		state.selected[i] = candidate.Checked && !candidate.Disabled
+	}
+	selected, ok, err := runPicker(ctx, in, out, state)
+	if !ok || err != nil {
+		return nil, 0, err
+	}
+	return selected, state.action.Key, nil
+}
+
+func runPicker(ctx context.Context, in *os.File, out io.Writer, state *pickerState) (selected []Candidate, confirmed bool, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -73,7 +90,7 @@ func selectCandidates(ctx context.Context, in *os.File, out io.Writer, prompt Pr
 	if out == nil {
 		return nil, false, errors.New("selector: output is nil")
 	}
-	if len(candidates) == 0 {
+	if len(state.candidates) == 0 {
 		return nil, false, ErrNoCandidates
 	}
 
@@ -116,7 +133,6 @@ func selectCandidates(ctx context.Context, in *os.File, out io.Writer, prompt Pr
 		return nil, false, fmt.Errorf("selector: enter alternate screen: %w", err)
 	}
 
-	state := newPickerStateWithOptions(candidates, prompt, cardinality)
 	reader := bufio.NewReader(in)
 	for {
 		width, height := terminalSize(fd)
@@ -132,6 +148,11 @@ func selectCandidates(ctx context.Context, in *os.File, out io.Writer, prompt Pr
 
 		switch state.mode {
 		case modeConfirming:
+			if len(state.actions) > 0 {
+				continue
+			}
+			fallthrough
+		case modeConfirmed:
 			if _, err := io.WriteString(out, selectorLeaveScreen); err != nil {
 				return nil, false, fmt.Errorf("selector: leave alternate screen: %w", err)
 			}
@@ -246,6 +267,16 @@ func renderPicker(out io.Writer, state *pickerState, width int, height int) erro
 	controls := "[f/Space|A] selection · [Enter] confirm · [q/Esc] quit\r\n"
 	if state.cardinality == selectionOne {
 		controls = "[f/Space] selection · [Enter] confirm · [q/Esc] quit\r\n"
+	}
+	if len(state.actions) > 0 {
+		controls = "[Space] select · [A] all"
+		for _, action := range state.actions {
+			controls += fmt.Sprintf(" · [%c] %s", action.Key, action.Label)
+		}
+		controls += " · [q/Esc] quit\r\n"
+		if state.mode == modeConfirming {
+			controls = style.Warning(fmt.Sprintf("%s %d selected? [y/N]", state.action.Label, state.selectedCount())) + "\r\n"
+		}
 	}
 	if _, err := io.WriteString(out, controls); err != nil {
 		return fmt.Errorf("selector: render: %w", err)

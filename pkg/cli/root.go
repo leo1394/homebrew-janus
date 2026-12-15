@@ -107,14 +107,7 @@ func New(options Options) (*cobra.Command, error) {
         rows,err:=s.List();if err!=nil{return janus.Profile{},err}
         if len(args)>0{return resolve(rows,args[0])}
         if cmd.Name()=="connect" && emptyAgent { filtered:=[]janus.Profile{};for _,p:=range rows{if p.IsAgent(){filtered=append(filtered,p)}};rows=filtered }
-        if len(rows)==0{return janus.Profile{},errors.New("no matching devices; use janus spawn or janus spawn agent")}
-        candidates:=make([]selector.Candidate,0,len(rows))
-        for _,p:=range rows{candidates=append(candidates,selector.Candidate{Name:p.Name,Path:displayID(p.ID),Detail:p.DeviceType()+" · "+store.Target(p)})}
-        chosen,ok,err:=selector.SelectOne(cmd.Context(),os.Stdin,cmd.ErrOrStderr(),selector.Prompt{Title:"Select device",EmptySelectionNotice:"Select one device before confirming."},candidates)
-        if err!=nil{return janus.Profile{},fmt.Errorf("device selector: %w; specify ID or NAME when non-interactive",err)}
-        if !ok{return janus.Profile{},errors.New("device selection cancelled")}
-        for _,p:=range rows{if displayID(p.ID)==chosen.Path{return p,nil}}
-        return janus.Profile{},errors.New("selection no longer exists")
+        return pickSavedDevice(cmd,rows,"Select device")
     }
     completeDevice:=func(cmd *cobra.Command,args []string,toComplete string)([]string,cobra.ShellCompDirective){
         if len(args)>0 && cmd.Name()!="disconnect" && cmd.Name()!="remove"{return nil,cobra.ShellCompDirectiveNoFileComp}
@@ -187,6 +180,17 @@ func New(options Options) (*cobra.Command, error) {
     for _,register:=range options.Extensions{if err:=register(root,r);err!=nil{return nil,err}}
     configureCommandHelp(root)
     return root,nil
+}
+func pickSavedDevice(cmd *cobra.Command,rows []janus.Profile,title string)(janus.Profile,error){
+    if len(rows)==0{return janus.Profile{},errors.New("no matching devices; use janus spawn or janus spawn agent")}
+    candidates:=make([]selector.Candidate,0,len(rows))
+    for _,p:=range rows{candidates=append(candidates,selector.Candidate{Name:p.Name,Path:displayID(p.ID),Detail:p.DeviceType()+" · "+store.Target(p)})}
+    in,_:=cmd.InOrStdin().(*os.File)
+    chosen,ok,err:=selector.SelectOne(cmd.Context(),in,cmd.ErrOrStderr(),selector.Prompt{Title:title,EmptySelectionNotice:"Select one device before confirming."},candidates)
+    if err!=nil{return janus.Profile{},fmt.Errorf("device selector: %w; specify ID or NAME when non-interactive",err)}
+    if !ok{return janus.Profile{},errors.New("device selection cancelled")}
+    for _,p:=range rows{if displayID(p.ID)==chosen.Path{return p,nil}}
+    return janus.Profile{},errors.New("selection no longer exists")
 }
 func displayID(id string)string{return strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(id,"terminal:"),"agent:"),"database:")}
 func resolve(rows []janus.Profile,q string)(janus.Profile,error){
