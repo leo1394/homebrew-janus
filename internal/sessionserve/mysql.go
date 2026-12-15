@@ -32,8 +32,9 @@ func(b *sqlBackend)Close(){b.conn.Close();b.db.Close()}
 func productionBackend(s store.Store)backendFactory{return func(ctx context.Context,a store.Account,p janus.Profile,namespace string,r leaseRequest,idle time.Duration)(backend,error){
     connected,err:=openConnectedBackend(ctx,s,p,r.Scope.Database);if err!=nil{return nil,err}
     if !writeScope(r.Scope){return connected,nil}
-    secret,err:=database.Password(ctx,a,namespace,false,p.DatabaseTLS,r.Scope.Database,r.Task,strconv.Itoa(int(idle/time.Minute)),"write");if err!=nil{connected.Close();return nil,errors.New("approval_denied")}
-    db,err:=database.Open(ctx,database.Target{Host:p.Host,Port:p.Port,User:p.User,Database:r.Scope.Database,TLSMode:p.DatabaseTLS,CAPEM:p.DatabaseCA},secret);for i:=range secret{secret[i]=0};if err!=nil{connected.Close();return nil,errors.New("database_connection_failed")}
+    target:=database.ProfileTarget(p);target.Database=r.Scope.Database
+    secret,err:=database.Password(ctx,a,namespace,false,target.ApprovalMode(),r.Scope.Database,r.Task,strconv.Itoa(int(idle/time.Minute)),"write");if err!=nil{connected.Close();return nil,errors.New("approval_denied")}
+    db,err:=database.Open(ctx,target,secret);for i:=range secret{secret[i]=0};if err!=nil{connected.Close();return nil,errors.New("database_connection_failed")}
     conn,err:=db.Conn(ctx);if err!=nil{db.Close();connected.Close();return nil,errors.New("database_connection_failed")}
     connected.writer=&sqlBackend{db:db,conn:conn,schema:r.Scope.Database}
     if !connected.Live(ctx){connected.Close();return nil,errors.New("mysql_connection_required")};return connected,nil

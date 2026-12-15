@@ -23,7 +23,7 @@ import (
 
 type Network struct{SSID string `json:"ssid"`; Interface string `json:"interface"`; Subnet string `json:"subnet"`}
 func(n Network)Key()string{if n.SSID==""||n.Subnet==""{return ""};sum:=sha256.Sum256([]byte(n.SSID+"\x00"+n.Interface+"\x00"+n.Subnet));return hex.EncodeToString(sum[:])}
-type History struct{Targets []string `json:"targets,omitempty"`;Medium string `json:"medium,omitempty"`;ID string `json:"id"`;Name string `json:"name"`;Platform string `json:"platform"`;Network Network `json:"network"`;Endpoint string `json:"endpoint"`;LastSuccess time.Time `json:"lastSuccess"`}
+type History struct{Targets []string `json:"targets,omitempty"`;Medium string `json:"medium,omitempty"`;ID string `json:"id"`;Name string `json:"name"`;Platform string `json:"platform"`;Network Network `json:"network"`;Endpoint string `json:"endpoint"`;LastSuccess time.Time `json:"lastSuccess"`;System SystemInfo `json:"system"`}
 type historyFile struct{Version int `json:"version"`;Entries []History `json:"entries"`;Forgotten map[string]bool `json:"forgotten,omitempty"`}
 func(r *Runtime)Network(ctx context.Context)Network{
     tool,e:=r.Tool("networksetup");if e!=nil{return Network{}}
@@ -79,8 +79,18 @@ func(r *Runtime)Remember(d Device,n Network,address string)error{
     // Known offline devices are removable metadata, not successful connections.
     // Preserve existing transport/network history when merely seeing them offline.
     lastSuccess:=time.Time{}
-    if d.Preferred().State=="available"{lastSuccess=time.Now().UTC()}else{for _,h:=range rows{if h.ID==d.ID&&h.Platform==d.Platform{return nil}}}
-    next:=[]History{{targets,d.Preferred().Medium,d.ID,d.Name,d.Platform,n,address,lastSuccess}}
+    if d.Preferred().State=="available"{lastSuccess=time.Now().UTC()}
+    for i,h:=range rows{
+        if h.ID!=d.ID||h.Platform!=d.Platform{continue}
+        d.System=d.System.WithCache(h.System)
+        if lastSuccess.IsZero(){
+            if d.System==h.System{return nil}
+            doc.Entries[i].System=d.System
+            return writeHistory(dir,doc)
+        }
+        break
+    }
+    next:=[]History{{targets,d.Preferred().Medium,d.ID,d.Name,d.Platform,n,address,lastSuccess,d.System}}
     for _,h:=range rows{
         if h.Platform=="android"&&h.LastSuccess.IsZero()&&h.ID!=d.ID&&slices.Contains(targets,h.ID){continue}
         if h.ID==d.ID&&h.Platform==d.Platform&&h.Network.Key()==n.Key()&&h.Endpoint==address{

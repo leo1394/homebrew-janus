@@ -1,0 +1,73 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, PingFang SC, sans-serif","lineColor":"#7964ce","clusterBkg":"#f6f9ff","clusterBorder":"#85adf3","titleColor":"#163354"},"flowchart":{"curve":"monotoneX","nodeSpacing":24,"rankSpacing":54}}}%%
+flowchart LR
+  terminal["终端用户<br/>SSH · Agent · SQLite"]:::caller
+  desktop["桌面应用<br/>NDJSON / stdio"]:::caller
+  nodes["委派客户端<br/>本机 A2A 或 IPC"]:::caller
+  sql["数据库用户<br/>交互式 SQL"]:::caller
+  robot["本机 Agent<br/>Skill · stdio"]:::caller
+  browser["浏览器扩展<br/>Chrome · Edge"]:::caller
+  subgraph go["Janus Confidential CLI · Go"]
+    entry["spawn · connect<br/>按设备类型分派"]:::cmd_entry
+    bridge["bridge<br/>桌面应用事件流"]:::cmd_bridge
+    delegate["agent a2x<br/>agent delegated"]:::cmd_delegate
+    database["spawn mysql<br/>或用 connect 连接已登记的库"]:::cmd_database
+    managed["session serve<br/>授权绑定当前连接"]:::cmd_managed
+    web["browser host<br/>Native Messaging"]:::cmd_web
+    master["OpenSSH 主连接<br/>复用控制套接字，系统 SSH 接管终端"]:::runtime
+    sqlite["移动应用 SQLite · 默认只读<br/>Flutter 桥、Android 执行器或快照"]:::runtime
+    personal["个人 Agent 会话<br/>实例选择、独占会话恢复、MCP 白名单"]:::runtime
+    service["agent service<br/>分离所有者与委派方套接字"]:::runtime
+    mysql["MySQL 会话进程<br/>托管读取复用连接，托管写入另行审批"]:::runtime
+    iam["CLI 身份服务<br/>本机进程持有令牌"]:::runtime
+    origin["网站凭据授权<br/>核验站点来源和页面后由扩展填表"]:::runtime
+  end
+  server["SSH 主机<br/>交互式 Shell"]:::target
+  phone["Android / iOS<br/>ADB · CoreDevice"]:::target
+  hex["Agenux<br/>A2X 经 SSH 传输<br/>服务端校验委派授权"]:::target
+  db["MySQL<br/>按设备配置 TLS"]:::target
+  id["CLI 身份管理系统<br/>IAM · HTTPS"]:::target
+  site["HTTPS 站点<br/>登录表单"]:::target
+  folder["本机私有存储<br/>设备与账户登记、移动历史、离线画像<br/>委派凭据单独导出为 0600 文件"]:::local
+  shield["Swift 原生助手<br/>janus-keychain<br/>系统认证、密码与 MFA 输入、操作确认"]:::local
+  key["macOS Keychain<br/>账户密码<br/>独占会话恢复凭据"]:::local
+
+  terminal --> entry
+  desktop --> bridge
+  nodes --> delegate
+  sql --> database
+  robot --> managed
+  browser --> web
+  entry --> master
+  entry --> sqlite
+  entry --> personal
+  bridge --> personal
+  delegate --> service
+  database --> mysql
+  managed --> mysql
+  managed --> iam
+  web --> origin
+
+  master --> server
+  sqlite --> phone
+  personal --> hex
+  service --> hex
+  mysql --> db
+  iam --> id
+  origin --> site
+
+  go -.- folder
+  go -.- shield
+  shield -.- key
+
+  classDef caller fill:#ffffff,stroke:#aea3ed,color:#163354
+  classDef cmd_entry fill:#e0f1ff,stroke:#8ac4fa,color:#11548e
+  classDef cmd_bridge fill:#ece9ff,stroke:#b2a5f8,color:#503f99
+  classDef cmd_delegate fill:#ece9ff,stroke:#b2a5f8,color:#503f99
+  classDef cmd_database fill:#ddf5ee,stroke:#76cfb2,color:#09664e
+  classDef cmd_managed fill:#dcf4fa,stroke:#82cfdf,color:#065d72
+  classDef cmd_web fill:#fce8ef,stroke:#f3a6bf,color:#993459
+  classDef runtime fill:#ffffff,stroke:#91b4ed,color:#163354
+  classDef target fill:#e7faf4,stroke:#69c9b1,color:#075e52
+  classDef local fill:#fff3db,stroke:#f1b651,color:#804600
+  linkStyle 15,16,17,18,19,20,21 stroke:#078973,stroke-width:2px
+  linkStyle 22,23,24 stroke:#cc850e,stroke-width:2px

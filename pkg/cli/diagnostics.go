@@ -61,6 +61,19 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
     help:=path+" --help"
     d:=failureDiagnostic{title:"Command failed: "+path+".",details:[]string{text}}
     set:=func(title,stage string,actions ...string)failureDiagnostic{d.title=title;d.stage=stage;d.actions=actions;return d}
+    if path=="janus spawn sqlite"||path=="janus connect"||path=="janus profile"{
+        switch strings.SplitN(text," ",2)[0]{
+        case "LIVE_UNAVAILABLE:":return set("Live SQLite access is unavailable.","Mobile SQLite provider selection","Check the application’s debug registration or explicitly request an authorized snapshot. No database was copied.")
+        case "APPROVAL_CANCELLED":return set("SQLite access was not approved.","Mobile SQLite authorization","Use an interactive terminal to review the request.")
+        case "APP_EXPORT_UNAVAILABLE:","APP_UNAVAILABLE:","APP_NOT_DEBUGGABLE","NO_DATABASES:":return set("The app does not expose this database.","Mobile SQLite discovery","Select a debuggable Android app or an accessible iOS developer container with a Janus manifest.")
+        case "WRITE_OUTCOME_UNKNOWN":return set("SQLite commit outcome is unknown.","Mobile SQLite write","Reconnect and check the affected rows. Do not repeat the statement automatically.")
+        case "SQL_NOT_ALLOWED","READ_ONLY","READ_ONLY:":return set("SQLite operation denied.","SQLite statement policy","Use one supported statement. Snapshot sessions are always read-only.")
+        case "SQL_EXECUTOR_UNAVAILABLE","BRIDGE_EXECUTION_FAILED":return set("Controlled SQLite execution is unavailable.","Mobile SQLite executor","Check the Android ABI or the app SQLite authorizer and progress callback build options.")
+        case "BRIDGE_DISCOVERY_TIMEOUT","BRIDGE_UNAVAILABLE","BRIDGE_UNAVAILABLE:","PROTOCOL_ERROR":return set("Could not verify the Flutter SQLite bridge.","Flutter debug service","Check the selected debug build, local network permission and VM relay. No automatic fallback was attempted.")
+        case "SNAPSHOT_TOO_LARGE","SNAPSHOT_INCONSISTENT","SNAPSHOT_INSUFFICIENT_SPACE","APP_EXPORT_UNAVAILABLE":return set("Could not import a consistent SQLite snapshot.","Snapshot import","Publish a new bounded application export and check available disk space.")
+        case "SESSION_EXPIRED","TARGET_CHANGED","TRANSPORT_LOST":return set("Mobile SQLite session ended.","Session identity or transport","Check the device and app instance before reconnecting.")
+        }
+    }
     for code,advice:=range map[string]string{
         "APPROVAL_TIMEOUT":"Retry when ready and complete the native verification before it expires.",
         "APPROVAL_NOT_COMPLETED":"Retry and complete the native system prompt. This result does not distinguish cancellation, denial or an unavailable prompt.",

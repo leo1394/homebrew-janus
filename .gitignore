@@ -5,6 +5,7 @@
 /docs/*
 !/docs/cli-integration.md
 !/docs/cli-integration-ZH.md
+!/docs/mobile-sqlite-design.md
 
 /signing.local.mk
 
@@ -15,3 +16,8 @@
 /pkg/cli/tool_permission_acceptance_test.go
 /pkg/cli/replay_pressure_acceptance_test.go
 /pkg/cli/concurrent_takeover_acceptance_test.go
+/internal/mobilesqlite/worker-arm64.bin
+/flutter/janus_sqlite_bridge/**/.dart_tool/
+/flutter/janus_sqlite_bridge/**/.flutter-plugins-dependencies
+/flutter/janus_sqlite_bridge/**/pubspec.lock
+/flutter/janus_sqlite_bridge/example/sqlite3.c

@@ -1,6 +1,11 @@
 // Adapted from homebrew-conven; see LICENSE.conven.
 package selector
 
+import (
+	"strings"
+	"unicode"
+)
+
 type Candidate struct {
 	Name   string
 	Path   string
@@ -16,6 +21,7 @@ type Prompt struct {
 	Title                string
 	ConfirmationLabel    string
 	EmptySelectionNotice string
+	Searchable           bool
 }
 
 type Action struct {
@@ -67,6 +73,14 @@ type pickerState struct {
 	notice       string
 	prompt       Prompt
 	cardinality  selectionCardinality
+	search       *pickerSearch
+}
+
+type pickerSearch struct {
+	all      []Candidate
+	selected []bool
+	cursor   int
+	query    []rune
 }
 
 func newPickerState(candidates []Candidate) *pickerState {
@@ -96,6 +110,10 @@ func (s *pickerState) handle(input key) {
 		return
 	}
 	if s.mode != modePicking {
+		return
+	}
+	if s.search != nil {
+		s.handleSearch(input)
 		return
 	}
 
@@ -154,6 +172,13 @@ func (s *pickerState) handleAction(input key) bool {
 
 func (s *pickerState) handlePickerRune(value rune) {
 	switch value {
+	case '/':
+		if s.prompt.Searchable && s.cardinality == selectionOne {
+			s.search = &pickerSearch{all: s.candidates, selected: s.selected, cursor: s.cursor}
+			s.candidates = make([]Candidate, 0, len(s.candidates))
+			s.selected = make([]bool, len(s.search.all))
+			s.filterCandidates()
+		}
 	case 'j':
 		s.move(1)
 	case 'k':
@@ -170,6 +195,51 @@ func (s *pickerState) handlePickerRune(value rune) {
 	case 'q':
 		s.mode = modeCancelled
 	}
+}
+
+func (s *pickerState) handleSearch(input key) {
+	search := s.search
+	switch input.kind {
+	case keyEscape:
+		if input.rune == 0x03 {
+			s.mode = modeCancelled
+			return
+		}
+		s.candidates, s.selected, s.cursor = search.all, search.selected, search.cursor
+		s.search, s.notice = nil, ""
+	case keyUp:
+		s.move(-1)
+	case keyDown:
+		s.move(1)
+	case keyBackspace:
+		if len(search.query) > 0 {
+			search.query = search.query[:len(search.query)-1]
+			s.filterCandidates()
+		}
+	case keyRune:
+		if unicode.IsPrint(input.rune) && len(search.query) < 256 {
+			search.query = append(search.query, input.rune)
+			s.filterCandidates()
+		}
+	case keyEnter:
+		s.toggleCurrent()
+		if s.selectedCount() == 1 {
+			s.mode = modeConfirming
+		}
+	}
+}
+
+func (s *pickerState) filterCandidates() {
+	query := strings.ToLower(string(s.search.query))
+	s.candidates = s.candidates[:0]
+	for _, candidate := range s.search.all {
+		if strings.Contains(strings.ToLower(candidate.Name), query) {
+			// Keep Path intact so confirming a filtered row returns its original ID.
+			s.candidates = append(s.candidates, candidate)
+		}
+	}
+	s.selected = s.selected[:len(s.candidates)]
+	s.cursor, s.notice = 0, ""
 }
 
 func (s *pickerState) handleConfirmation(input key) {

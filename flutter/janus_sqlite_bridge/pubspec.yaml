@@ -1,0 +1,13 @@
+name: janus_sqlite_bridge
+description: Debug-only, scoped SQLite inspection for Janus.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  crypto: ^3.0.6
+  path_provider: ^2.1.5
+  sqlite3: ^3.3.3
+  ffi: ^2.1.3

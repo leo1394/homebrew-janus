@@ -27,6 +27,29 @@ func TestADBUnknownIdentityDoesNotMerge(t *testing.T){
     if len(Merge(rows))!=2{t.Fatal("merged unverified identities")}
     if _,e=ParseADB([]byte("broken output"));e==nil{t.Fatal("accepted malformed discovery")}
 }
+
+func TestSystemProbeChecksIdentityAndPreservesCache(t *testing.T){
+    r:=New(filepath.Join(t.TempDir(),"history"))
+    r.Lookup=func(string)(string,error){return "/fixture/adb",nil}
+    calls:=0
+    r.Run=func(_ context.Context,_ string,args ...string)([]byte,error){
+        calls++
+        if len(args)!=4||args[1]!="usb"||args[3]!=androidSystemQuery{t.Fatal("unexpected system query")}
+        return []byte("another-phone\n15\nXYZ\nExample\nOther\ndevice\narm64-v8a\n35\n2025-01-01\n"),nil
+    }
+    d:=Device{ID:"original",Platform:"android",Name:"Phone",Transports:[]Transport{{Target:"usb",Medium:"usb",State:"available",Verified:true}},System:SystemInfo{OSVersion:"14",BuildNumber:"ABC",APILevel:34}}
+    if err:=r.Remember(d,Network{},"");err!=nil{t.Fatal(err)}
+    d.System=SystemInfo{}
+    rows:=[]Device{d}
+    r.CollectSystems(context.Background(),rows)
+    if rows[0].System.OSVersion!=""{t.Fatal("attached data from a different phone")}
+    if err:=r.CaptureHistory(context.Background(),rows);err!=nil{t.Fatal(err)}
+    stored,err:=r.LoadHistory()
+    if err!=nil||len(stored)!=1||stored[0].System.OSVersion!="14"||stored[0].System.APILevel!=34{t.Fatal("lost cached version",err)}
+    rows[0].Transports[0].Verified=false
+    r.CollectSystems(context.Background(),rows)
+    if calls!=1{t.Fatal("probed an unverified phone")}
+}
 func TestCorePhysicalConnectedOnly(t *testing.T){
     data:=[]byte(`{"info":{"outcome":"success"},"result":{"devices":[
       {"hardwareProperties":{"udid":"phone","platform":"iOS","reality":"physical"},"deviceProperties":{"name":"Phone"},"connectionProperties":{"pairingState":"paired","tunnelState":"connected","transportType":"wired"}},

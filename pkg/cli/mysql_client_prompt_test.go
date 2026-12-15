@@ -30,3 +30,13 @@ func TestMySQLNoClientFlagBeforeOrAfterTarget(t *testing.T){
         if !strings.Contains(out.String(),"--no-client")||!strings.Contains(out.String(),"Enter, y or yes"){t.Fatal("help missing behavior")}
     }
 }
+
+func TestMySQLTransportHelpAndCompletion(t *testing.T){
+    cmd:=&cobra.Command{};var out bytes.Buffer;cmd.SetOut(&out);cmd.SetErr(&out)
+    if err:=spawnMySQL(cmd,database.Runtime{},[]string{"--help"});err!=nil{t.Fatal(err)}
+    for _,want:=range []string{`default "auto"`,"--tls auto","--tls verify","--tls disabled","--ca"}{
+        if !strings.Contains(out.String(),want){t.Fatalf("missing %s in MySQL help",want)}
+    }
+    modes,directive:=completeSpawn(cmd,[]string{"mysql","--tls"},"")
+    if strings.Join(modes,",")!="auto,verify,disabled"||directive!=cobra.ShellCompDirectiveNoFileComp{t.Fatal("missing TLS choices")}
+}

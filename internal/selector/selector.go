@@ -197,7 +197,15 @@ func render(out io.Writer, state *pickerState, width int, height int) error {
 
 func renderPicker(out io.Writer, state *pickerState, width int, height int) error {
 	style := terminal.New(out)
-	if _, err := fmt.Fprintf(out, "%s\r\n\r\n", state.prompt.Title); err != nil {
+	searchLine := ""
+	if state.search != nil {
+		query := state.search.query
+		if limit := max(0, width-3); len(query) > limit {
+			query = query[len(query)-limit:]
+		}
+		searchLine = "/" + string(query) + "▏"
+	}
+	if _, err := fmt.Fprintf(out, "%s\r\n%s\r\n", state.prompt.Title, searchLine); err != nil {
 		return fmt.Errorf("selector: render: %w", err)
 	}
 
@@ -261,12 +269,25 @@ func renderPicker(out io.Writer, state *pickerState, width int, height int) erro
 	}
 
 	selectedCount := style.Success(fmt.Sprintf("%d", state.selectedCount()))
-	if _, err := fmt.Fprintf(out, "\r\nShowing %d-%d of %d · selected %s\r\n", start+1, end, len(state.candidates), selectedCount); err != nil {
+	status := fmt.Sprintf("Showing %d-%d of %d · selected %s", start+1, end, len(state.candidates), selectedCount)
+	if state.search != nil {
+		status = fmt.Sprintf("Matches %d/%d · showing %d-%d", len(state.candidates), len(state.search.all), start+1, end)
+		if len(state.candidates) == 0 {
+			status = "No matches"
+		}
+	}
+	if _, err := fmt.Fprintf(out, "\r\n%s\r\n", status); err != nil {
 		return fmt.Errorf("selector: render: %w", err)
 	}
 	controls := "[f/Space|A] selection · [Enter] confirm · [q/Esc] quit\r\n"
 	if state.cardinality == selectionOne {
 		controls = "[f/Space] selection · [Enter] confirm · [q/Esc] quit\r\n"
+		if state.prompt.Searchable {
+			controls = "[/] search · " + controls
+		}
+		if state.search != nil {
+			controls = "[↑/↓] move · [Enter] choose · [Backspace] edit · [Esc] clear search\r\n"
+		}
 	}
 	if len(state.actions) > 0 {
 		controls = "[Space] select · [A] all"
@@ -335,7 +356,7 @@ func readKey(reader *bufio.Reader, fd int) (key, error) {
 		if value == 0x1b {
 			return readEscapeSequence(reader, fd)
 		}
-		return key{kind: keyEscape}, nil
+		return key{kind: keyEscape, rune: 0x03}, nil
 	case 0x08, 0x7f:
 		return key{kind: keyBackspace}, nil
 	}

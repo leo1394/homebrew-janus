@@ -17,7 +17,7 @@ import (
 )
 
 func runDeviceBatch(cmd *cobra.Command,s store.Store,args []string,operation func(janus.Profile)error)error{
-    rows,err:=s.List();if err!=nil{return err}
+    rows,err:=savedDevices(s);if err!=nil{return err}
     return runTargetBatch(cmd,rows,args,operation)
 }
 func runTargetBatch(cmd *cobra.Command,rows []janus.Profile,args []string,operation func(janus.Profile)error)error{
@@ -25,7 +25,7 @@ func runTargetBatch(cmd *cobra.Command,rows []janus.Profile,args []string,operat
     if len(args)==0{
         if len(rows)==0{if removing{return errors.New("no saved devices or accounts to remove")};return errors.New("no SSH devices; run 'janus spawn user@host'")}
         candidates:=make([]selector.Candidate,0,len(rows))
-        for _,p:=range rows{kind:=p.DeviceType();if removing{if p.Platform=="credential"{kind+=" account"}else{kind+=" device"}};detail:=kind+" · "+store.Target(p);if p.Platform=="android"||p.Platform=="ios"{detail=p.Platform+" · "+p.Type+" · Janus history only"};candidates=append(candidates,selector.Candidate{Name:p.Name,Path:displayID(p.ID),Detail:detail})}
+        for _,p:=range rows{kind:=p.DeviceType();if removing{if p.Platform=="credential"{kind+=" account"}else{kind+=" device"}};detail:=kind+" · "+store.Target(p);if p.IsSQLite(){detail=kind+" · local registration"};if p.Platform=="android"||p.Platform=="ios"{detail=p.Platform+" · "+p.Type+" · Janus history only"};candidates=append(candidates,selector.Candidate{Name:p.Name,Path:displayID(p.ID),Detail:detail})}
         title:="Select devices to "+cmd.Name();if removing{title="Select devices and accounts to remove"}
         chosen,ok,err:=selector.SelectMany(cmd.Context(),os.Stdin,cmd.ErrOrStderr(),selector.Prompt{Title:title,EmptySelectionNotice:"Select at least one device before confirming."},candidates)
         if err!=nil{return fmt.Errorf("device selector: %w; specify IDs or names when non-interactive",err)}

@@ -8,6 +8,61 @@ import (
 	"testing"
 )
 
+func TestApplicationSearchFiltersAndConfirmsOriginalCandidate(t *testing.T) {
+	apps := []Candidate{
+		{Name:"com.example.other", Path:"0", Detail:"janus"},
+		{Name:"dev.janus.demo", Path:"1"},
+		{Name:"dev.test", Path:"2"},
+		{Name:"com.Janus.jkfq", Path:"3"},
+	}
+	state := newSinglePickerState(apps, Prompt{Title:"Select application", Searchable:true})
+	renderList := func() string {
+		t.Helper()
+		var output bytes.Buffer
+		if err := renderPicker(&output, state, 100, 24); err != nil { t.Fatal(err) }
+		return output.String()
+	}
+	if !strings.Contains(renderList(), "[/] search") { t.Fatal("missing shortcut") }
+	state.handle(key{kind:keyRune, rune:' '})
+	for _, r := range "/JANUS" { state.handle(key{kind:keyRune, rune:r}) }
+	view := renderList()
+	if !strings.Contains(view, "/JANUS") || !strings.Contains(view, "Matches 2/4") || strings.Contains(view, "example.other") {
+		t.Fatalf("wrong filtered view: %q", view)
+	}
+	for _, r := range ".jkfqx" { state.handle(key{kind:keyRune, rune:r}) }
+	state.handle(key{kind:keyDown})
+	state.handle(key{kind:keyEnter})
+	if state.mode != modePicking || state.selectedCount() != 0 || !strings.Contains(renderList(), "No matches") {
+		t.Fatal("empty search submitted a hidden selection")
+	}
+	state.handle(key{kind:keyBackspace})
+	if len(state.candidates) != 1 || state.candidates[0].Path != "3" { t.Fatal("backspace or literal shortcut keys failed") }
+	for range ".jkfq" { state.handle(key{kind:keyBackspace}) }
+	state.handle(key{kind:keyDown})
+	state.handle(key{kind:keyEnter})
+	chosen := state.selectedCandidates()
+	if state.mode != modeConfirming || len(chosen) != 1 || chosen[0] != apps[3] { t.Fatal("filtered index mapped to the wrong application") }
+}
+
+func TestApplicationSearchEscapeAndOptIn(t *testing.T) {
+	apps := []Candidate{{Name:"dev.demo", Disabled:true}, {Name:"dev.sample"}}
+	state := newSinglePickerState(apps, Prompt{Searchable:true})
+	state.handle(key{kind:keyDown})
+	state.handle(key{kind:keyRune, rune:' '})
+	for _, r := range "/demo" { state.handle(key{kind:keyRune, rune:r}) }
+	state.handle(key{kind:keyEnter})
+	if state.mode != modePicking || state.selectedCount() != 0 { t.Fatal("disabled app accepted") }
+	state.handle(key{kind:keyEscape})
+	if state.mode != modePicking || state.search != nil || len(state.candidates) != 2 || state.cursor != 1 || !state.selected[1] {
+		t.Fatal("escape did not restore the original list, cursor and selection")
+	}
+	state.handle(key{kind:keyEscape})
+	if state.mode != modeCancelled { t.Fatal("second escape did not cancel") }
+	other := newSinglePickerState(apps, Prompt{Title:"Select database"})
+	other.handle(key{kind:keyRune, rune:'/'})
+	if other.search != nil { t.Fatal("unexpected search on another selector") }
+}
+
 func TestConvenKeysAndLayout(t *testing.T) {
 	state := newSinglePickerState([]Candidate{{Name:"Phone", Path:"serial-1", Detail:"android"}, {Name:"Builder", Path:"terminal:2", Detail:"terminal · alice@host:22"}}, Prompt{Title:"Select device", EmptySelectionNotice:"Select one device before confirming."})
 	state.handle(key{kind:keyEnter})

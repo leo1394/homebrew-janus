@@ -1,6 +1,7 @@
 package database
 
 import (
+    "crypto/tls"
     "crypto/x509"
     "errors"
     "fmt"
@@ -18,6 +19,9 @@ func TestConnectionDiagnostics(t *testing.T){
         {fmt.Errorf("wrapped: %w",mysql.ErrNoTLS),"server does not support TLS"},
         {x509.UnknownAuthorityError{},"--ca /path/to/ca.pem"},
         {x509.HostnameError{},"certificate verification failed"},
+        {&tls.CertificateVerificationError{Err:errors.New("private platform error")},"certificate verification failed"},
+        {fmt.Errorf("wrapped: %w",tls.RecordHeaderError{Msg:"private-secret"}),"TLS handshake failed"},
+        {errors.New("remote error: tls: private-secret"),"TLS handshake failed"},
         {&mysql.MySQLError{Number:1045,Message:"private-account private-secret"},"authentication rejected"},
         {&mysql.MySQLError{Number:1044},"access denied"},
         {&mysql.MySQLError{Number:1049},"does not exist"},

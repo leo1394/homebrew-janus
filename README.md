@@ -55,6 +55,33 @@ The table contains `ID NAME PLATFORM TYPE CONNECTED READY`. SSH rows have
 reusable master shows green `✔︎` in both status columns. Confirmed failure is red
 `✘`, unknown is `-`; JSON uses booleans/null and no colour.
 
+## Architecture
+
+Janus runs on macOS. Follow the purple arrows from each caller to the Go command and session component that handle its request. Teal arrows lead to the target resources. Dashed gold lines connect the local dependencies below, including private storage, the native Swift helper and macOS Keychain.
+
+![Janus access architecture. Terminal users reach SSH hosts and mobile SQLite. Personal sessions and delegated tasks take separate paths to Agenux. Managed sessions access MySQL or IAM. Browser extensions fill verified forms.](assets/architecture-en.png)
+
+[View SVG](assets/architecture-en.svg) · [High-resolution PNG](assets/architecture-en.png) · [Mermaid source](assets/architecture-en.mmd)
+
+<details>
+<summary>Trace each request path and its authorization scope</summary>
+
+The [entry point](cmd/janus/main.go) calls [pkg/cli.New](pkg/cli/root.go) to register commands and assemble the runtimes.
+
+| Request path | Runtime and permissions |
+| --- | --- |
+| [Devices and profiles](pkg/cli/profile.go) | The [registry](internal/store/) and [mobile history](internal/mobile/history.go) support offline lookup. `devices --mobile` matches SQLite targets by phone ID. Phone availability alone grants no database access. |
+| [SSH terminal](internal/ssh/runtime.go) | Janus reuses an OpenSSH master and hands interactive terminals to system SSH. `disconnect` stops new sessions while existing channels can finish. |
+| [Personal agent sessions](pkg/cli/agent.go) | An [SSH channel](internal/ssh/subsystem.go) reaches Agenux via subsystem or stdio. The [desktop bridge](pkg/cli/desktop_bridge.go) streams newline-delimited JSON. [Exclusive recovery tokens](pkg/cli/session_keychain.go) are scoped by device, instance, principal and session. [Local MCP tools](internal/mcpshare/) require an explicit allowlist. |
+| [Delegated tasks](pkg/cli/agent_service.go) | `janus agent service` holds one authenticated connection with [separate owner and delegate sockets](internal/agentservice/service.go). `janus agent a2x` exposes one existing grant over [loopback A2A](internal/a2ahttp/). Agenux checks grants and task ownership. Grant IDs and session IDs have distinct roles. |
+| [Managed sessions](internal/sessionserve/serve.go) | `session serve` routes a saved resource to [CLI identity](internal/cliprovider/) or [MySQL](internal/sessionserve/mysql.go). Reads reuse a connected MySQL owner. Writes require separate approval for a specific database. Leases end on disconnect, idle expiry or revocation. |
+| [Mobile SQLite](internal/mobilesqlite/session.go) | Janus selects a Flutter debug bridge, Android worker or consistent snapshot per database. Access starts read-only. Only eligible native Android connections can request separate write approval. SQLite is outside `session serve`. |
+| [Browser extension](browser-extension/) | Chrome or Edge launches the [local host](internal/website/host.go) through [Native Messaging](pkg/cli/browser.go). The host checks the site and document before the extension fills the form. |
+
+The [Swift helper](native/) uses macOS Keychain for account passwords and exclusive recovery tokens. Janus keeps device metadata and profiles in private local storage. Exported grant files contain credentials and are created separately at caller-selected paths with mode `0600`.
+
+</details>
+
 ## Agent connections
 
 The remote host must run an Agenux server:
@@ -83,7 +110,7 @@ return JSON. Available capabilities depend on the remote Agent server.
 
 <table>
 <tr><th width="320">Command</th><th>Purpose</th></tr>
-<tr><td><code>devices&nbsp;[--list|--json]</code></td><td>List saved devices; default table, bounded network probes</td></tr>
+<tr><td><code>devices&nbsp;[--list|--json]&nbsp;[--mobile]</code></td><td>List SSH, MySQL and agent devices. Add <code>--mobile</code> to include Android, iOS and saved SQLite devices.</td></tr>
 <tr><td><code>spawn&nbsp;USER@HOST&nbsp;[-p&nbsp;PORT]</code></td><td>Register a new device or connect to an existing one</td></tr>
 <tr><td><code>spawn&nbsp;mysql&nbsp;USER@HOST</code></td><td>Register a MySQL target and account; verify TLS and open a SQL session</td></tr>
 <tr><td><code>spawn&nbsp;agent&nbsp;USER@HOST</code></td><td>Register and connect to a remote Agent</td></tr>
@@ -94,7 +121,7 @@ return JSON. Available capabilities depend on the remote Agent server.
 <tr><td><code>credential&nbsp;--rotate&nbsp;ID|NAME</code></td><td>Rotate credentials by account or device ID/name via native UI; preserve the old item</td></tr>
 <tr><td><code>credential&nbsp;[--json]</code></td><td>List accounts; --edit verifies a replacement password; --remove deletes an unreferenced account</td></tr>
 <tr><td><code>session&nbsp;list|close|revoke</code></td><td>List or terminate managed MySQL and CLI account sessions</td></tr>
-<tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>Change the unique, case-insensitive display name</td></tr>
+<tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>Change the unique, case-insensitive display name. SQLite filenames stay unchanged. Quote existing names with spaces. New names can span multiple words.</td></tr>
 <tr><td><code>help&nbsp;[command]</code>,&nbsp;<code>--help</code></td><td>Help without application initialization</td></tr>
 <tr><td><code>version</code>,&nbsp;<code>--version</code></td><td>Show version and build date</td></tr>
 <tr><td><code>upgrade&nbsp;[--yes]</code></td><td>Check stable releases and update an owned installation</td></tr>
@@ -117,7 +144,7 @@ Agent spawning discovers instances accessible to the SSH user: one connects dire
 ## MySQL
 
 ```sh
-janus spawn mysql reader@db.example.com -p 3306 --database analytics --ca /path/to/ca.pem
+janus spawn mysql reader@db.example.com -p 3306 --database analytics
 janus connect DEVICE
 janus credential --json
 janus credential --rotate ACCOUNT
@@ -125,23 +152,30 @@ janus session list
 janus session close SESSION_ID
 ```
 
-Enter passwords only in native UI; they are stored in Keychain. TLS server verification is the default;
-without `--ca`, system trust is used. Each SQL session owns a separate connection.
+Enter passwords only in the native window. Janus stores them in Keychain. New devices default to `--tls auto`, which checks system trust and the server address first.
+
+- For a private certificate or address mismatch, verify the SHA-256 fingerprint independently with the administrator. Trust Once and Trust and Remember keep the connection encrypted. A changed certificate requires fresh approval. Expired certificates cannot be approved.
+- Janus offers plaintext only when the server does not advertise TLS and no certificate is pinned. Plaintext can expose credentials and data. Cancellation or timeout stops the connection.
+- Once covers the current connection and its shared sessions. Remember saves the decision for this device after successful login. Saved devices reuse their settings. To try upgrading a saved plaintext device, repeat the same `spawn mysql` command with explicit `--tls auto`.
+- Use `--tls verify` or `--ca /path/to/ca.pem` for strict validation. An IP connection requires a matching IP subject alternative name (SAN) under strict validation. A CA cannot correct an address mismatch. Explicit `--tls disabled` selects plaintext.
+
+Each SQL session owns a separate connection.
 Terminate SQL with `;`, exit with `\q`; results are JSON.
 `disconnect` preserves existing transactions but stops new sessions. `session close/revoke` terminates a SQL session.
 Removing a MySQL device retains its account; use `credential --remove ACCOUNT` after removing its references.
-A verified password replacement revokes the account's existing SQL sessions. Website login and Agent SQL delegation are not yet supported.
+A verified password replacement revokes the account's existing SQL sessions. Agents can use `janus session serve` with a connected MySQL device. Writes require separate approval for a specific database. The browser extension handles website form filling.
 
 ## Agent CLI accounts
 
+Use a CLI identity and access management (IAM) service compatible with the Janus sign-in API. Replace the example host, environment and username, then verify the destination in the native dialog.
+
 ```sh
-janus credential --add clobotics --environment test --username USER --json
-clobotics auth login --confidential --resource ACCOUNT_ID
+janus credential --add iam --iam-host iam.example.com --environment test --username USER --json
 ```
 
-Integrated Agent CLIs request native authorization instead of asking for passwords in chat.
-Janus keeps passwords in Keychain and tokens within its process; the CLI uses an authorized session.
-The Clobotics integration supports identity checks, authorization reuse and session revocation; business API calls require a separate integration.
+Give the returned `resourceID` to a Janus-integrated CLI. It uses `janus session serve` to request native authorization, inspect identity and revoke the session. Janus keeps passwords in Keychain and holds tokens in memory. Business APIs require separate integration.
+
+When upgrading from 0.2.11 or earlier, a legacy account may return `credential_rotation_required`. Check the saved host with `janus credential`, then run `janus credential --rotate ACCOUNT_ID` and verify the account in the native dialog. The account ID stays the same.
 
 For integration details, see the [Agent CLI integration guide](docs/cli-integration.md).
 
@@ -162,6 +196,8 @@ The first implementation supports ordinary HTTPS login forms. Recovery stages a 
 ## Device profiles
 
 `janus profile [ID|NAME]` shows cached device information without connecting.
+`janus devices --mobile` and `janus profile MOBILE_ID --refresh` update the OS version, build number, make and model. Authorized Android phones also report the API level, security patch date and CPU architecture. Offline queries use the last known values. Xcode may report cached versions for paired iPhones.
+Use `janus profile --mobile` to select a cached Android, iOS or SQLite profile. You can also pass a Janus device ID, unique name, iOS UDID or recorded Android serial directly. iOS profiles include the UDID (JSON field `udid`). Use `--refresh` for current phone status. SQLite profiles include the parent phone, application and cached schema.
 Use `--refresh` to collect through an authorized connection, or `--json` for structured output.
 Connections collect SSH system/resources, A2X-declared agent capabilities and MySQL database names, table/view directories and comments.
 MySQL column and index details are collected on demand with `--database NAME [--table NAME] --refresh`;
@@ -184,13 +220,11 @@ Runtime validation has been performed on Apple Silicon; Intel and other supporte
 
 Apache License 2.0. See [LICENSE](LICENSE). Third-party notices retain their original licenses.
 
-For MySQL endpoints without TLS, explicitly use `spawn mysql USER@HOST --tls disabled`. Native approval identifies the unencrypted connection; no automatic downgrade occurs.
-
 Account IDs use `janusacc-xxxx-xxxx-xxxx-xxxxxxxxxxxx` (36 characters, with a random hexadecimal suffix). Device and account IDs are checked for uniqueness together. Legacy account IDs remain accepted; existing Keychain mappings are preserved. Use `janus remove ACCOUNT_ID` or `janus credential --remove ACCOUNT_ID` to delete an unreferenced account.
 
 ## Mobile devices
 
-Mobile discovery is opt-in and requires ADB and/or Xcode CoreDevice. Devices use stable UUIDs (native serials remain accepted as input); verified USB and wireless transports merge, with available USB preferred. iOS interactive connections are not supported.
+Mobile discovery is opt-in and requires ADB and/or Xcode CoreDevice. Devices use stable UUIDs (native serials remain accepted as input); verified USB and wireless transports merge, with available USB preferred. iOS device shells are unavailable. Authorized SQLite sessions are supported separately.
 
 ```sh
 janus devices --mobile
@@ -202,3 +236,19 @@ janus install --target ./app.apk --device DEVICE_SERIAL
 ```
 
 `pair` verifies identity after probing known endpoints; ping alone never authenticates a device. Pairing codes stay in the interactive ADB prompt. Wireless history is private and scoped to known Wi-Fi context; unavailable Wi-Fi identity disables automatic history matching. `install` reuses Ferrie from PATH or quietly installs it through Homebrew when missing. Homebrew must already be available. App installation and destructive-reinstall confirmations remain interactive. First release supports one install target per invocation.
+
+## Mobile SQLite
+
+In `janus devices --mobile`, SQLite rows mirror the phone's `CONNECTED` and `READY` values by saved `mobileId`. Both show `-` (JSON `null`) if the phone is missing from the list. These flags describe the phone. Opening the database still requires app access.
+
+Starting with Janus 0.2.12, run `janus spawn sqlite` to select a phone, app and database. Janus selects the database automatically if only one is available. You can also supply `MOBILE_ID --app PACKAGE --database ID --mode auto|live|snapshot --readonly`.
+
+In `Select application`, type `/janus` to filter package names and bundle IDs as you type. Matching is case-insensitive. Move with ↑/↓, press Enter to choose the highlighted app, edit with Backspace, or press Esc to restore the original list.
+
+The default `.mode table` draws a MySQL-style grid. Results wider than the terminal switch to one record at a time, with each field on its own line. Use `SELECT * FROM plan LIMIT 5\G` to request this layout for one query, `.mode vertical` to keep it, or `.mode json` for structured output.
+
+Use `.columns plan` to compare fields, types, defaults and primary key positions. Use `.schema plan` to read formatted CREATE statements and `.indexes plan` to inspect index origins. JSON mode preserves the original SQL and PRAGMA values.
+
+Auto prefers the [Flutter debug bridge](flutter/janus_sqlite_bridge/README.md), then a verified Android arm64 helper under the selected debug app, then a consistent app export. Live mode never imports a snapshot. Confirmation is required for temporary helper deployment and local copies. Type `.help` for the command list. Use `.tables`, `.schema products`, `SELECT * FROM products LIMIT 5;`, `.refresh` and `.quit`. Sessions begin read-only. Only an explicitly compatible Android native connection can request DML through a separate macOS prompt.
+
+Use `janus connect SQLITE_ID` to reopen, `janus profile SQLITE_ID --json` to inspect cached schema offline, and `janus disconnect SQLITE_ID` to revoke sessions. `janus remove SQLITE_ID` forgets the local record and preserves the app's database. The managed Agent interface has no SQLite execution route.

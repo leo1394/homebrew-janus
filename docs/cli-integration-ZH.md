@@ -2,23 +2,21 @@
 
 # Agent CLI 接入 Janus
 
-本文对应 Janus 0.1.8。Janus 负责原生授权、钥匙串凭据读取、服务端登录和 token 持有；CLI 通过受限会话请求操作，不获取密码或 token。当前内置 provider 为 `clobotics`，其他 CLI 需要实现并注册对应 provider，不能仅通过配置 URL 自动接入。
+Janus 负责原生授权、钥匙串访问和 IAM 登录。已接入的 CLI 通过受限会话检查身份，密码和令牌留在 Janus。请先确认 IAM 服务支持下文的登录协议。
 
 ## 1. 登记账户
 
 ```sh
-janus credential --add clobotics --environment test --username USER --json
+janus credential --add iam --iam-host iam.example.com --environment test --username USER --json
 ```
 
 用户只在 Janus 原生窗口输入密码。成功响应的 `resourceID` 是后续会话入口；也可以从 `janus credential --json` 读取账户 `id`。ID 是不透明标识，当前格式为 `janusacc-xxxx-xxxx-xxxx-xxxxxxxxxxxx`，不要自行生成或从用户名推导。已有 CLI 应重新发现当前 ID，不要缓存旧 ID 格式。
 
-已接入 Clobotics 的用户入口：
+把 `iam.example.com` 换成 IAM 主机名，不能包含协议、端口或路径。Janus 只使用 HTTPS 443，拒绝重定向。原生授权绑定主机、请求头命名空间、环境和用户名。会话请求只接受已登记的资源 ID，不接受目标地址。
 
-```sh
-clobotics auth login --confidential --resource ACCOUNT_ID --idle-timeout 15m
-```
+适配器使用 `POST /api/v1/auth/login`、`GET /api/v1/auth/me` 和 `POST /api/v1/auth/logout`。服务应返回 HTTP 200 和包含 `code: 0` 的 JSON，登录和身份结果放在 `data` 中。默认请求头为 `X-IAM-Environment`、`X-IAM-User-ID` 和 `X-IAM-Tenant-ID`。如服务使用其他前缀，登记时可用 `--iam-namespace example` 指定中间字段。其他认证协议需要独立适配器。
 
-需要使用包含 Janus 桥接功能的 Clobotics 版本。密码不得出现在聊天、命令参数、环境变量、日志或 CLI 配置中。
+旧版未绑定主机的凭据不能直接沿用。如果返回 `credential_rotation_required`，请核对已登记的主机，再用 `janus credential --rotate ACCOUNT_ID` 在原生窗口重新验证。验证成功后保留原账户 ID 和旧钥匙串条目。不要把密码写入对话、命令行、环境变量、日志或配置。
 
 ## 2. CLI 启动授权进程
 
@@ -81,9 +79,9 @@ Janus 弹出原生系统验证，成功后返回：
 
 ## 5. 接入其他 CLI/provider
 
-CLI provider 分支只允许 Clobotics 身份检查（MySQL 只读分支见第 6 节），不能透传任意 URL、HTTP header 或业务请求。新增 provider 时需要：
+CLI IAM 分支只允许身份检查（MySQL 只读分支见第 6 节），不能透传任意 URL、HTTP header 或业务请求。新增 provider 时需要：
 
-1. 在 `internal/store/accounts.go` 登记 provider 元数据及约束；业务系统名称留在 provider 内，不新增通用 Janus 命令关键词。
+1. 在 `internal/store/accounts.go` 登记 provider 元数据及约束；接入方的名称和域名由部署方提供，不写入公共代码、文档或架构图。
 2. 在 `internal/cliprovider/` 实现登录、身份校验、token 生命周期和退出；token 留在 Janus，响应仅返回允许字段。
 3. 在 `pkg/cli/credentials.go` 和原生 helper 中接入账户登记、恢复及对应名称/图标；遵循现有签名、父进程校验和钥匙串策略。
 4. 为 `session.execute` 明确逐项操作白名单、参数与结果结构；业务 API 必须显式实现，不能退化为“返回 token 给 CLI”。

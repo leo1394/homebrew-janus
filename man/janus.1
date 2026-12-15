@@ -29,24 +29,59 @@ TYPE, CONNECTED and READY. CONNECTED means a master accepts new sessions.
 A connected device is ready. READY means TCP reachability, not authentication.
 Unknown is a dash (JSON null); success is green, failure red on a colour terminal.
 Listing performs bounded network probes but never opens a credential.
---mobile opts into local Android/iOS discovery and bounded wireless history probes.
+Only --mobile includes saved mobile SQLite devices in table and JSON output.
+It also enables local Android/iOS discovery and bounded wireless history probes.
 Mobile IDs are stable UUIDs without platform prefixes; verified USB/wireless transports merge.
 Original device serials/identifiers are also accepted as command targets.
 Mobile READY means the development tool reports availability, not TCP reachability.
+SQLite CONNECTED and READY mirror the phone identified by the saved mobileId.
+Both are unknown if the phone is absent from the list. These values do not
+indicate an open database session or permission to read the app's database.
 .TP
-.B profile [ID|NAME] [--json] [--refresh] [--database NAME] [--table NAME]
+.B profile [ID|NAME] [--mobile] [--json] [--refresh] [--database NAME] [--table NAME]
 Read cached device observations without connecting. Refresh uses an authorized
 connection and native approval when required. MySQL database/table selection
 collects structure only, never business rows. Failed refresh retains old data.
+Use --mobile to limit selection to Android, iOS and SQLite. Phone profiles use
+local history and accept the Janus ID, unique name, iOS UDID or Android serial.
+iOS profiles include the native UDID. SQLite profiles identify their parent
+phone and application. Use --refresh to check the current phone status.
+Both devices --mobile and profile ID --refresh cache the OS version, build
+number, make and model when available. Android profiles also include the API level,
+security patch date and CPU architecture. Paired iPhones may report the last
+version known to Xcode even when offline.
 .TP
 .B spawn USER@HOST [-p PORT]
 Register a device or connect to its existing profile. Port defaults to 22.
 Passwords are entered in native UI and saved to Keychain. SSH arguments are passed directly; Janus Confidential CLI reserves master control (-M, -S, -O).
 Failed login leaves the profile saved for retry.
 .TP
-.B spawn mysql USER@HOST [-p 3306] [--database NAME] [--ca FILE]
-Verify TLS and account authentication using native Keychain approval, then register
-and open an interactive SQL session. End SQL with a semicolon; use \eq to exit.
+.B spawn sqlite [MOBILE_ID] [--app PACKAGE] [--database ID] [--mode auto|live|snapshot] [--readonly]
+Select an authorized phone, application and database. Start read-only.
+In Select application, type / followed by part of the package name or bundle ID to filter as you type. Use the arrow keys to move, Enter to choose, and Esc to clear the filter.
+Auto checks the registered Flutter debug bridge, an Android debug worker and a
+consistent read-only snapshot in that order. Live mode never copies the database.
+Approve temporary Android helper deployment and snapshot import interactively.
+Type .help to list commands. Dot commands need no semicolon.
+Use .columns TABLE to compare fields and .schema TABLE to read formatted
+CREATE statements. JSON mode preserves the original SQL and PRAGMA values.
+Use .info, .tables, .schema, .columns, .indexes, .databases, .mode table|json|vertical,
+.refresh, .write, .readonly and .quit. Table mode switches to vertical output
+when a result exceeds the terminal width. End SQL with a semicolon or use
+\eG in its place for a single vertical result.
+Only compatible Android databases with explicit app opt-in and native approval
+can enable individual DML statements. The --readonly flag prevents elevation.
+Connect rechecks the saved instance. Profile reads cached schema offline.
+Disconnect revokes the session. Remove forgets local registration only.
+.TP
+.B spawn mysql USER@HOST [-p 3306] [--database NAME] [--ca FILE] [--tls auto|verify|disabled] [--no-client]
+New devices verify TLS first. Auto asks for native confirmation before trusting
+a server certificate fingerprint or allowing plaintext if TLS is unavailable.
+Verify the SHA-256 fingerprint independently. Remember saves the decision after
+successful login. Saved devices reuse their settings. Explicit --tls auto tries
+to upgrade a saved plaintext device. Use --tls verify or --ca for strict validation.
+Use --tls disabled only for an intentionally unencrypted connection.
+End SQL with a semicolon. Use \eq to exit.
 .TP
 .B credential [--json]
 List saved account metadata. Account or device IDs/names are accepted for rotation. --edit or --rotate ID|NAME verifies a replacement
@@ -120,7 +155,9 @@ Summary numbers are highlighted on terminals unless NO_COLOR is set.
 Any failure or unmatched argument yields a nonzero exit status after completion.
 .TP
 .B rename ID|NAME NEW_NAME
-Rename the device. Names must be unique, case-insensitively. Quote names with spaces.
+Change the saved display name, including for SQLite devices. Database filenames
+are unchanged. Names must be unique, case-insensitively. Quote existing names
+with spaces. Unquoted words in the new name are joined with a single space.
 .TP
 .B help [COMMAND]
 Show help. Command-specific --help is also supported.

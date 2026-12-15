@@ -24,6 +24,11 @@ func CanonicalAccountID(id string)string{
 }
 func normalizeAccounts(doc *document){
     for i:=range doc.Accounts{a:=&doc.Accounts[i];if a.CredentialID==""{a.CredentialID=a.ID};a.ID=CanonicalAccountID(a.ID)
+        // Older CLI accounts used a provider name as their header namespace.
+        // Retain their IDs, but never reuse a password without a host binding.
+        if a.Provider!="mysql"&&a.Provider!="website"&&a.Provider!=IAMProvider&&a.IAMNamespace==""&&iamNamespacePattern.MatchString(a.Provider)&&strings.HasPrefix(a.Host,"iam."+a.Provider+".")&&a.Name==a.Provider+":"+a.Environment+":"+a.User{
+            a.IAMNamespace=a.Provider;a.Provider=IAMProvider;a.Name=iamAccountName(*a);a.IAMNeedsRotation=true
+        }
         if a.Provider=="website"{origin,host,port,err:=WebsiteOrigin(a.LoginURL);if err==nil&&origin==a.WebsiteOrigin&&host==a.Host&&port==a.Port{a.LoginURL,_=WebsiteLoginURL(a.LoginURL)}}
     }
     for i:=range doc.Profiles{doc.Profiles[i].AccountID=CanonicalAccountID(doc.Profiles[i].AccountID)}
@@ -48,6 +53,8 @@ type Account struct {
     Port int `json:"port"`
     User string `json:"user"`
     Revision int `json:"revision"`
+    IAMNamespace string `json:"iamNamespace,omitempty"`
+    IAMNeedsRotation bool `json:"iamNeedsRotation,omitempty"`
     Environment string `json:"environment,omitempty"`
     CredentialID string `json:"credentialId,omitempty"`
     LoginURL string `json:"loginUrl,omitempty"`
@@ -60,8 +67,8 @@ func validateAccounts(doc document)error{
     ids:=map[string]Account{};names:=map[string]bool{};all:=map[string]bool{}
     for _,p:=range doc.Profiles{k:=identityKey(p.ID);if all[k]{return errors.New("duplicate device/account ID")};all[k]=true}
     for _,a:=range doc.Accounts{
-        if (a.CredentialID!=""&&!accountIDPattern.MatchString(a.CredentialID))||!accountIDPattern.MatchString(a.ID)||(a.Provider!="mysql"&&a.Provider!="clobotics"&&a.Provider!="website")||!hostPattern.MatchString(a.Host)||!(a.Provider=="website"&&validWebsiteUser(a.User)||a.Provider!="website"&&userPattern.MatchString(a.User))||a.Port<1||a.Port>65535||a.Revision<1||strings.TrimSpace(a.Name)==""||len(a.Name)>800||strings.ContainsAny(a.Name,"\x00\r\n\t\x1b"){return errors.New("invalid account metadata")}
-        if a.Provider=="clobotics"{if a.Host!="iam.clobotics.cn"||a.Port!=443||!ValidCLIEnvironment(a.Environment){return errors.New("invalid CLI provider binding")}}else if a.Environment!=""{return errors.New("environment on non-CLI provider account")}
+        if (a.CredentialID!=""&&!accountIDPattern.MatchString(a.CredentialID))||!accountIDPattern.MatchString(a.ID)||(a.Provider!="mysql"&&a.Provider!=IAMProvider&&a.Provider!="website")||!hostPattern.MatchString(a.Host)||!(a.Provider=="website"&&validWebsiteUser(a.User)||a.Provider!="website"&&userPattern.MatchString(a.User))||a.Port<1||a.Port>65535||a.Revision<1||strings.TrimSpace(a.Name)==""||len(a.Name)>800||strings.ContainsAny(a.Name,"\x00\r\n\t\x1b"){return errors.New("invalid account metadata")}
+        if a.Provider==IAMProvider{if !a.ValidIAMBinding(){return errors.New("invalid IAM account binding")}}else if a.Environment!=""||a.IAMNamespace!=""||a.IAMNeedsRotation{return errors.New("IAM metadata on non-IAM account")}
         if a.Provider=="website"{
             u,urlErr:=url.Parse(a.LoginURL);if urlErr!=nil||u.RawQuery!=""||u.Fragment!=""||a.CandidateCredentialID!=""&&a.CandidateCredentialID==a.CredentialID{return errors.New("invalid website login metadata")}
             origin,host,port,err:=WebsiteOrigin(a.LoginURL);if err!=nil||origin!=a.WebsiteOrigin||host!=a.Host||port!=a.Port||(a.WebsiteState!="unverified"&&a.WebsiteState!="user-confirmed")||a.CandidateCredentialID!=""&&!legacyAccountIDPattern.MatchString(a.CandidateCredentialID){return errors.New("invalid website account binding")}
@@ -83,7 +90,11 @@ func(s Store)PrepareMySQL(user,host string,port int,database,ca string,tlsMode .
     p:=janus.Profile{Host:host,User:user,Port:port,Database:database,DatabaseCA:ca,AccountID:a.ID,Platform:"database",Type:"mysql",Name:"mysql:"+user+"@"+host,PersistSeconds:900}
     if len(tlsMode)>0&&tlsMode[0]!="verify"{p.DatabaseTLS=tlsMode[0]}
     if err:=Validate(p);err!=nil{return p,a,false,err}
-    for _,saved:=range doc.Profiles{if deviceKey(saved)==deviceKey(p){if saved.DatabaseCA!=ca||saved.DatabaseTLS!=p.DatabaseTLS{return p,a,false,errors.New("saved TLS configuration differs; use the saved device")};return saved,a,false,nil}}
+    for _,saved:=range doc.Profiles{if deviceKey(saved)==deviceKey(p){
+        if p.DatabaseTLS=="auto"&&ca==""{return saved,a,false,nil}
+        if saved.DatabaseCA!=ca||saved.DatabaseTLS!=p.DatabaseTLS{return p,a,false,errors.New("saved TLS configuration differs; use the saved device")}
+        return saved,a,false,nil
+    }}
     var id [16]byte;if _,err:=rand.Read(id[:]);err!=nil{return p,a,false,err};id[6]=(id[6]&15)|64;id[8]=(id[8]&63)|128
     p.ID=fmt.Sprintf("database:%x-%x-%x-%x-%x",id[:4],id[4:6],id[6:8],id[8:10],id[10:]);return p,a,true,nil
 }
@@ -101,9 +112,22 @@ func(s Store)RegisterMySQL(p janus.Profile,a Account)(janus.Profile,error){
     doc.Profiles=append(doc.Profiles,p);return p,s.saveDocument(doc)
 }
 
+// Persist only the transport approved for this exact device, after authentication.
+func(s Store)SaveMySQLTransport(before janus.Profile,account Account,mode,pin string)(janus.Profile,error){
+    after:=before;after.DatabaseTLS=mode;after.DatabaseTLSPin=pin
+    if !before.IsMySQL()||before.AccountID!=account.ID||before.DatabaseCA!=""||(before.DatabaseTLS!="auto"&&before.DatabaseTLS!="disabled")||(mode!="auto"&&mode!="disabled")||(before.DatabaseTLSPin!=""&&pin==""){return before,errors.New("invalid database transport change")}
+    if err:=Validate(after);err!=nil{return before,err}
+    unlock,err:=s.Lock("registry");if err!=nil{return before,err};defer unlock()
+    doc,err:=s.readDocument();if err!=nil{return before,err}
+    for _,a:=range doc.Accounts{if a==account{
+        for i,p:=range doc.Profiles{if p==before{doc.Profiles[i]=after;return after,s.saveDocument(doc)}}
+    }}
+    return before,errors.New("database or account changed during authentication")
+}
+
 func(s Store)ReplaceAccount(before,after Account)error{
     unlock,err:=s.Lock("registry");if err!=nil{return err};defer unlock();doc,err:=s.readDocument();if err!=nil{return err}
-    for i,a:=range doc.Accounts{if a.ID==before.ID{if a!=before||after.ID!=before.ID||after.Host!=before.Host||after.Port!=before.Port||after.User!=before.User||after.Provider!=before.Provider||after.Environment!=before.Environment||after.LoginURL!=before.LoginURL||after.WebsiteOrigin!=before.WebsiteOrigin||after.Revision!=before.Revision+1{return errors.New("account changed during verification")};doc.Accounts[i]=after;return s.saveDocument(doc)}}
+    for i,a:=range doc.Accounts{if a.ID==before.ID{if a!=before||after.ID!=before.ID||after.Host!=before.Host||after.Port!=before.Port||after.User!=before.User||after.Provider!=before.Provider||after.Environment!=before.Environment||after.IAMNamespace!=before.IAMNamespace||after.IAMNeedsRotation||before.IAMNeedsRotation&&after.CredentialID==before.CredentialID||after.LoginURL!=before.LoginURL||after.WebsiteOrigin!=before.WebsiteOrigin||after.Revision!=before.Revision+1{return errors.New("account changed during verification")};doc.Accounts[i]=after;return s.saveDocument(doc)}}
     return errors.New("account was removed")
 }
 // AccountReferencedError retains every referencing device for actionable CLI output.
@@ -124,16 +148,29 @@ func(s Store)RemoveAccount(id string,remove func(Account)error)error{
 }
 func(s Store)Account(id string)(Account,error){rows,err:=s.Accounts();if err!=nil{return Account{},err};for _,a:=range rows{if a.ID==CanonicalAccountID(id)||strings.EqualFold(a.Name,id){return a,nil}};return Account{},errors.New("unknown account")}
 
-func ValidCLIEnvironment(value string)bool{return value=="dev"||value=="test"||value=="prod"||value=="prod-us"}
-func(s Store)PrepareCLIAccount(user,environment string)(Account,error){
+const IAMProvider="iam"
+var iamNamespacePattern=regexp.MustCompile("^[a-z][a-z0-9-]{0,31}$")
+var iamEnvironmentPattern=regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+
+func(a Account)ValidIAMBinding()bool{
+    if a.Provider!=IAMProvider||a.Port!=443||!iamNamespacePattern.MatchString(a.IAMNamespace)||!iamEnvironmentPattern.MatchString(a.Environment)||!userPattern.MatchString(a.User){return false}
+    if !hostPattern.MatchString(a.Host)||!strings.Contains(a.Host,".")||strings.Contains(a.Host,":"){return false}
+    origin,err:=WebsiteDomain(a.Host)
+    return err==nil&&origin=="https://"+a.Host
+}
+func iamAccountName(a Account)string{return "iam:"+a.Host+":"+a.Environment+":"+a.User}
+func sameIAMAccount(a,b Account)bool{return b.Provider==IAMProvider&&a.Host==b.Host&&a.Environment==b.Environment&&a.User==b.User}
+func(s Store)PrepareCLIAccount(user,environment,host,namespace string)(Account,error){
     id,err:=newAccountID();if err!=nil{return Account{},err}
-    a:=Account{ID:id,CredentialID:initialCredentialID(id),Name:"clobotics:"+environment+":"+user,Provider:"clobotics",Host:"iam.clobotics.cn",Port:443,User:user,Environment:environment,Revision:1}
+    a:=Account{ID:id,CredentialID:initialCredentialID(id),Provider:IAMProvider,Host:strings.ToLower(host),Port:443,User:user,Environment:environment,IAMNamespace:strings.ToLower(namespace),Revision:1}
+    if !a.ValidIAMBinding(){return Account{},errors.New("invalid IAM host, environment, header namespace or username")}
+    a.Name=iamAccountName(a)
     if err:=validateAccounts(document{Accounts:[]Account{a}});err!=nil{return Account{},err}
-    rows,err:=s.Accounts();if err!=nil{return Account{},err};for _,row:=range rows{if row.Provider==a.Provider&&row.Environment==environment&&row.User==user{return Account{},errors.New("CLI provider account already exists")}};return a,nil
+    rows,err:=s.Accounts();if err!=nil{return Account{},err};for _,row:=range rows{if sameIAMAccount(a,row){return Account{},errors.New("CLI provider account already exists")}};return a,nil
 }
 func(s Store)RegisterCLIAccount(a Account)error{
-    if a.Provider!="clobotics"{return errors.New("invalid CLI provider provider")}
+    if !a.ValidIAMBinding()||a.IAMNeedsRotation{return errors.New("invalid IAM account")}
     unlock,err:=s.Lock("registry");if err!=nil{return err};defer unlock();doc,err:=s.readDocument();if err!=nil{return err}
-    for _,row:=range doc.Accounts{if row.Provider==a.Provider&&row.Environment==a.Environment&&row.User==a.User{return errors.New("CLI provider account registered concurrently")}}
+    for _,row:=range doc.Accounts{if sameIAMAccount(a,row){return errors.New("CLI provider account registered concurrently")}}
     doc.Accounts=append(doc.Accounts,a);return s.saveDocument(doc)
 }

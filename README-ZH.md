@@ -55,6 +55,33 @@ janus connect 'Build Server'
 可复用主连接存在时，两列状态均为绿色 `✔︎`；确认失败显示红色 `✘`，未知显示 `-`。
 JSON 使用布尔值或 null，不含颜色。
 
+## 架构
+
+Janus 在 macOS 上运行。从左侧的调用方出发，沿紫色箭头可以找到处理请求的 Go 命令和会话组件，沿青色箭头可以看到它访问的资源。底部金色虚线标出本机依赖，包括私有存储、Swift 原生助手和系统钥匙串。
+
+![Janus 连接与授权架构。终端可访问 SSH 和移动 SQLite，个人会话与委派任务分别接入 Agenux，托管会话访问 MySQL 或 IAM，浏览器扩展在核验后填表。](assets/architecture-zh-CN.png)
+
+[查看矢量图](assets/architecture-zh-CN.svg) · [高清 PNG](assets/architecture-zh-CN.png) · [Mermaid 源图](assets/architecture-zh-CN.mmd)
+
+<details>
+<summary>按调用路径查看实现与授权范围</summary>
+
+[命令入口](cmd/janus/main.go) 通过 [pkg/cli.New](pkg/cli/root.go) 注册命令并组装运行时。下表按调用方实际走的路径列出代码。
+
+| 调用路径 | 运行方式与权限 |
+| --- | --- |
+| [设备与画像](pkg/cli/profile.go) | [设备与账户登记](internal/store/)和[移动历史](internal/mobile/history.go)提供离线查询。`devices --mobile` 按手机 ID 关联 SQLite。手机的连接状态不代表数据库已开放。 |
+| [SSH 终端](internal/ssh/runtime.go) | 复用 OpenSSH 主连接，普通交互会话将终端交给系统 SSH。`disconnect` 停止接收新会话，已有通道可继续。 |
+| [个人 Agent 会话](pkg/cli/agent.go) | [SSH 子通道](internal/ssh/subsystem.go)通过 subsystem 或 stdio 接入 Agenux。[桌面桥接](pkg/cli/desktop_bridge.go)以逐行 JSON 传递事件。独占会话的[恢复凭据](pkg/cli/session_keychain.go)按设备、实例、主体和会话隔离。[本机 MCP 工具](internal/mcpshare/)需显式允许。 |
+| [委派任务](pkg/cli/agent_service.go) | `janus agent service` 维持一条已认证连接，[分别监听](internal/agentservice/service.go)所有者与委派方套接字。`janus agent a2x` 将一份已有授权映射为[本机 A2A 接口](internal/a2ahttp/)。Agenux 校验授权和任务归属。授权 ID 与会话 ID 用途不同。 |
+| [托管会话](internal/sessionserve/serve.go) | `session serve` 按资源分派到 [CLI 身份服务](internal/cliprovider/)或 [MySQL](internal/sessionserve/mysql.go)。读取复用已连接的 MySQL 服务，写入需要另行批准并限定数据库。授权随调用连接结束、超时或撤销而失效。 |
+| [移动应用 SQLite](internal/mobilesqlite/session.go) | 按库选择 Flutter 调试桥、Android 执行器或一致性快照。默认只读，只有符合条件的 Android 原生连接可经额外审批写入。此路径不对 `session serve` 开放。 |
+| [浏览器扩展](browser-extension/) | Chrome 或 Edge 通过 [Native Messaging](pkg/cli/browser.go) 启动[本机宿主](internal/website/host.go)，按站点和页面核验填表请求。扩展在页面内填写表单。 |
+
+[Swift 助手](native/)通过 macOS 钥匙串管理账户密码和独占恢复凭据。设备配置和画像保存在本机私有目录。导出的委派授权文件包含凭据，在调用方指定的路径以 `0600` 权限单独创建。
+
+</details>
+
 ## AI Agent 连接
 
 远端需运行 Agenux 服务：
@@ -82,7 +109,7 @@ Agent 设备显示为 `PLATFORM=a2x`，类型由远端服务确认。
 
 <table>
 <tr><th width="320">命令</th><th>用途</th></tr>
-<tr><td><code>devices&nbsp;[--list|--json]</code></td><td>列出设备；默认表格，执行有时限的网络探测</td></tr>
+<tr><td><code>devices&nbsp;[--list|--json]&nbsp;[--mobile]</code></td><td>默认列出 SSH、MySQL 和 Agent 设备。加上 <code>--mobile</code> 才会同时显示 Android、iOS 和已登记的 SQLite 设备。</td></tr>
 <tr><td><code>spawn&nbsp;USER@HOST&nbsp;[-p&nbsp;PORT]</code></td><td>登记新设备，或连接已有设备</td></tr>
 <tr><td><code>spawn&nbsp;mysql&nbsp;USER@HOST</code></td><td>登记 MySQL 目标与账户，验证 TLS 后进入 SQL 会话</td></tr>
 <tr><td><code>spawn&nbsp;agent&nbsp;USER@HOST</code></td><td>登记并连接远程 Agent</td></tr>
@@ -93,7 +120,7 @@ Agent 设备显示为 `PLATFORM=a2x`，类型由远端服务确认。
 <tr><td><code>credential&nbsp;--rotate&nbsp;ID|NAME</code></td><td>通过原生窗口验证并切换 SSH 或 MySQL 凭据，保留旧条目</td></tr>
 <tr><td><code>credential&nbsp;[--json]</code></td><td>列出账户；--edit 验证并更换密码，--remove 删除未被设备引用的账户</td></tr>
 <tr><td><code>session&nbsp;list|close|revoke</code></td><td>查看或终止受管理的 MySQL 会话</td></tr>
-<tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>修改名称；名称忽略大小写判重，必须唯一</td></tr>
+<tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>修改设备显示名，忽略大小写判重。SQLite 文件名不变。含空格的旧名称需加引号，新名称可用多个单词。</td></tr>
 <tr><td><code>help&nbsp;[command]</code>、<code>--help</code></td><td>无需初始化设备即可查看帮助</td></tr>
 <tr><td><code>version</code>、<code>--version</code></td><td>显示版本号与编译日期</td></tr>
 <tr><td><code>upgrade&nbsp;[--yes]</code></td><td>检查稳定版本，更新归属明确的安装</td></tr>
@@ -116,7 +143,7 @@ Formula 管理。独立安装校验发布包后统一更新 CLI、助手、手�
 ## MySQL
 
 ```sh
-janus spawn mysql reader@db.example.com -p 3306 --database analytics --ca /path/to/ca.pem
+janus spawn mysql reader@db.example.com -p 3306 --database analytics
 janus connect DEVICE
 janus credential --json
 janus credential --rotate ACCOUNT
@@ -124,22 +151,29 @@ janus session list
 janus session close SESSION_ID
 ```
 
-密码仅在原生窗口输入并保存在钥匙串。TLS 默认验证服务器，省略 `--ca` 时使用系统信任。
+密码仅在原生窗口输入并保存在钥匙串。新设备默认使用 `--tls auto`，先按系统信任验证证书和地址。
+
+- 私有证书或地址不匹配时，请通过独立渠道与管理员核对 SHA-256 指纹。选择“仅本次信任”或“信任并记住”后，连接仍会加密。证书变更需重新确认，过期证书不能获准使用。
+- 仅当服务器未声明支持 TLS 且没有固定指纹时，Janus 才会询问是否允许明文。明文可能暴露凭据和数据。取消或超时会终止连接。
+- “仅本次”涵盖当前连接及其共享会话。“记住”在登录成功后保存到该设备。已保存的设备沿用原设置。对明文设备再次运行相同的 `spawn mysql` 命令并显式加上 `--tls auto` 可尝试升级为加密连接。
+- 使用 `--tls verify` 或 `--ca /path/to/ca.pem` 强制严格校验。使用 IP 时，严格校验要求证书的主题备用名称（SAN）包含该 IP。指定 CA 无法修正地址不匹配。`--tls disabled` 显式选择明文。
+
 每个 SQL 会话使用独立连接；以分号结束 SQL，以 `\q` 退出，结果输出为 JSON。
 `disconnect` 保留已有事务，但禁止新会话；`session close/revoke` 终止指定 SQL 会话。
 删除 MySQL 设备保留账户；账户不再被设备引用后，可用 `credential --remove ACCOUNT` 删除。
-更换密码验证成功后撤销该账户原有 SQL 会话。网站登录与 Agent SQL 委派暂不支持。
+更换密码验证成功后撤销该账户原有 SQL 会话。Agent 可通过 `janus session serve` 访问已连接的 MySQL 设备。写入需单独批准并指定数据库。网站填表由浏览器扩展处理。
 
 ## Agent CLI 账户
 
+使用兼容 Janus 登录接口的 CLI 身份与访问管理（IAM）系统。请把示例主机、环境和用户名换成实际值，并在原生窗口中核对目标。
+
 ```sh
-janus credential --add clobotics --environment test --username USER --json
-clobotics auth login --confidential --resource ACCOUNT_ID
+janus credential --add iam --iam-host iam.example.com --environment test --username USER --json
 ```
 
-已接入的 Agent CLI 通过 Janus 请求原生授权，无需在 AI 对话中索取密码。
-密码保存在钥匙串，token 由 Janus 进程持有，CLI 使用授权会话。
-当前 Clobotics 接入支持身份检查、授权复用和会话撤销；业务 API 需另行接入。
+将返回的 `resourceID` 交给已接入 Janus 的 CLI。它通过 `janus session serve` 请求原生授权、检查身份和撤销会话。密码保存在钥匙串，令牌由 Janus 持有。业务 API 需要单独接入。
+
+从 0.2.11 或更早版本升级后，如果旧账户返回 `credential_rotation_required`，请先运行 `janus credential` 核对主机，再执行 `janus credential --rotate ACCOUNT_ID`，在原生窗口重新验证。账户 ID 保持不变。
 
 接入方式见 [Agent CLI 对接规范](docs/cli-integration-ZH.md)。
 
@@ -160,6 +194,8 @@ janus credential --connect ACCOUNT_ID
 ## 设备画像
 
 `janus profile [ID|NAME]` 查看缓存画像，不发起连接；`--refresh` 通过授权连接刷新，`--json` 输出结构化数据。
+`janus devices --mobile` 和 `janus profile MOBILE_ID --refresh` 会更新手机的系统版本、构建号、生产商（`Make`）和设备型号（`Model`）。已授权的 Android 手机还会报告 API 级别、安全补丁日期和 CPU 架构。离线查询使用最近一次获取的信息，配对的 iPhone 可使用 Xcode 保存的版本信息。
+`janus profile --mobile` 只列出已登记的 Android、iOS 和 SQLite 画像。也可直接用 Janus 设备 ID、唯一名称、iOS UDID 或已记录的 Android 序列号查询。iOS 画像单独列出 UDID（JSON 字段 `udid`）。手机画像默认读取本机历史，当前连接状态需用 `--refresh` 获取。SQLite 画像包含所属手机、应用和缓存表结构。
 连接后采集 SSH 系统与资源、A2X 声明的 Agent 能力及 MySQL 可见数据库、各库表与视图目录和注释。
 MySQL 字段与索引详情按需使用 `--database NAME [--table NAME] --refresh` 获取，不读取业务行或凭据。
 Agent 未返回的模型信息保持未知。
@@ -181,13 +217,11 @@ make build
 
 项目采用 Apache License 2.0，见 [LICENSE](LICENSE)。第三方代码保留原有许可声明。
 
-MySQL 不支持 TLS 时，可显式使用 `spawn mysql USER@HOST --tls disabled`；此连接未加密，原生窗口会提示，不会自动降级。
-
 账户 ID 使用 `janusacc-xxxx-xxxx-xxxx-xxxxxxxxxxxx`，总长 36 字符，后缀为随机十六进制字符；设备与账户 ID 联合检查唯一性。旧账户 ID 仍可用于查找，原钥匙串映射保持不变。未被设备引用的账户可通过 `janus remove ACCOUNT_ID` 或 `janus credential --remove ACCOUNT_ID` 删除。
 
 ## 移动设备
 
-移动设备探测按需启用，依赖 ADB 或 Xcode CoreDevice。列表显示稳定UUID（输入仍兼容原始设备标识）；身份核对一致的USB和无线通道合并，可用USB优先。iOS暂不支持交互连接。
+移动设备探测按需启用，依赖 ADB 或 Xcode CoreDevice。列表显示稳定UUID（输入仍兼容原始设备标识）；身份核对一致的USB和无线通道合并，可用USB优先。iOS 不提供设备 Shell，已授权的应用 SQLite 会话有独立入口。
 
 ```sh
 janus devices --mobile
@@ -199,3 +233,28 @@ janus install --target ./app.apk --device DEVICE_SERIAL
 ```
 
 `pair`探测已知端点后还会验证设备身份，ping成功不等于认证成功。配对码在ADB交互提示中输入。无线历史私有保存，按已知Wi-Fi环境匹配；无法读取Wi-Fi身份时不自动匹配历史。`install`复用PATH中的Ferrie，缺失时通过已有Homebrew静默安装；应用安装及卸载重装确认仍保留，首版每次安装一台设备。
+
+## 移动应用 SQLite
+
+`janus devices --mobile` 按登记时保存的 `mobileId` 匹配手机。SQLite 的 `CONNECTED` 和 `READY` 与对应手机一致。找不到手机时两列显示 `-`（JSON 为 `null`）。这两列只反映手机状态，打开数据库时仍会检查应用权限。
+
+从 Janus 0.2.12 起，运行 `janus spawn sqlite` 即可依次选择设备、应用与数据库。只有一个可选数据库时会自动选中。
+
+```sh
+janus spawn sqlite
+janus spawn sqlite MOBILE_ID --app dev.janus.janussqlite --database inventory --mode auto --readonly
+janus connect SQLITE_ID
+janus profile SQLITE_ID --json
+janus disconnect SQLITE_ID
+janus remove SQLITE_ID
+```
+
+在 `Select application` 按 `/`，输入部分包名或 Bundle ID（例如 `/janus`）即可实时筛选，匹配时忽略大小写。用 ↑/↓ 移动，Enter 选择当前行，Backspace 修改关键词，Esc 清空搜索并恢复原列表。
+
+默认的 `.mode table` 使用 MySQL 风格的带边框表格。结果超过终端宽度时，自动逐条记录纵向显示，每个字段单独一行。用 `SELECT * FROM plan LIMIT 5\G` 可以让单次查询纵向显示。用 `.mode vertical` 保持纵向显示，`.mode table` 恢复自动布局，`.mode json` 输出结构化数据。
+
+用 `.columns plan` 对照字段、类型、默认值和主键序号，用 `.schema plan` 查看分行缩进的建表语句，用 `.indexes plan` 查看索引及其来源。`.mode json` 保留原始 SQL 和 PRAGMA 值。
+
+`auto` 按库优先选择 [Flutter Debug Bridge](flutter/janus_sqlite_bridge/README.md)、Android arm64 调试执行器、一致性快照。临时部署和本机复制都需要确认。`live` 禁止复制，`snapshot` 仅导入获准的一致性副本。iPhone 需要开发容器权限及应用接入。输入 `.help` 查看命令列表，点命令无需分号。使用 `.tables`、`.schema products`、`SELECT * FROM products LIMIT 5;`、`.refresh` 和 `.quit`。只读会话不能修改数据，只有应用声明兼容的 Android 原生库才可通过 `.write` 申请本机原生授权。
+
+重连重新核对实例。Profile 缓存结构，不保存业务行。断开会撤销会话，删除只清理本机登记。人工会话不向 Agent 开放 SQLite 执行权限。参见[技术设计及验收记录](docs/mobile-sqlite-design.md)。

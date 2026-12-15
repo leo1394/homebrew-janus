@@ -19,7 +19,7 @@ import (
     "github.com/leo1394/homebrew-janus/internal/store"
 )
 func Resource(a store.Account)string{return a.ID}
-func Metadata(a store.Account)map[string]any{return map[string]any{"version":1,"resourceID":Resource(a),"environment":a.Environment,"system":"rea","username":a.User,"origin":origin}}
+func Metadata(a store.Account)map[string]any{return map[string]any{"version":1,"resourceID":Resource(a),"environment":a.Environment,"system":store.IAMProvider,"username":a.User,"origin":origin(a)}}
 type request struct{Version int `json:"version"`;ID string `json:"requestID"`;Method string `json:"method"`;Parameters map[string]string `json:"parameters"`}
 func decode(line []byte)(request,error){var q request;d:=json.NewDecoder(bytes.NewReader(line));d.DisallowUnknownFields();if d.Decode(&q)!=nil||q.Version!=1||!safe(q.ID,128,false){return q,ErrUnavailable};var extra any;if d.Decode(&extra)!=io.EOF{return q,ErrUnavailable};return q,nil}
 func Serve(ctx context.Context,s store.Store,namespace string,input io.Reader,output io.Writer)error{return serve(ctx,s,namespace,input,output,database.Password,New)}
@@ -46,8 +46,9 @@ func serve(ctx context.Context,s store.Store,namespace string,input io.Reader,ou
         case "session.request":
             if client!=nil||len(q.Parameters)!=1{break};resource:=q.Parameters["resourceID"]
             accounts,err:=s.Accounts();if err!=nil{return err};var found bool
-            for _,a:=range accounts{if a.Provider=="clobotics"&&Resource(a)==resource{account=a;found=true;break}}
+            for _,a:=range accounts{if a.ValidIAMBinding()&&Resource(a)==resource{account=a;found=true;break}}
             if !found{response=map[string]any{"error":"resource_unavailable"};break}
+            if account.IAMNeedsRotation{response=map[string]any{"error":"credential_rotation_required"};break}
             secret,err:=password(ctx,account,namespace,false);if err!=nil{response=map[string]any{"error":"approval_denied"};break}
             current,err:=s.Account(account.ID);if err!=nil||current!=account{for i:=range secret{secret[i]=0};return ErrUnavailable}
             client=newClient(account);err=client.Login(ctx,secret);for i:=range secret{secret[i]=0};if err!=nil{return ErrUnavailable}
@@ -59,7 +60,7 @@ func serve(ctx context.Context,s store.Store,namespace string,input io.Reader,ou
             go func(){for{conn,err:=listener.AcceptUnix();if err!=nil{return};func(){defer conn.Close();if !database.SameUser(conn){return};for n:=0;n<16;n++{conn.SetDeadline(time.Now().Add(2*time.Second));var q database.Request;if json.NewDecoder(io.LimitReader(conn,4096)).Decode(&q)!=nil{return};reply:=database.Response{ID:q.ID};revoke:=false;mu.Lock();live:=active&&ctx.Err()==nil;used:=last;mu.Unlock();switch q.Method{case "list":reply.Sessions=[]database.SessionInfo{};if live{reply.Sessions=append(reply.Sessions,database.SessionInfo{ID:id,AccountID:account.ID,Provider:account.Provider,State:"active",LastUsed:used})};case "close","revoke":if q.SessionID!=id{reply.Error="unknown CLI provider session"}else{revoke=true};default:reply.Error="unsupported CLI provider control operation"};_ = json.NewEncoder(conn).Encode(reply);if revoke{cancel();return}}}()}}()
             response=map[string]any{"sessionID":id,"state":"active"}
         case "session.list":
-            if len(q.Parameters)!=0{break};sessions:=[]any{};if client!=nil&&ctx.Err()==nil{sessions=append(sessions,map[string]any{"sessionID":id,"state":"active","resourceID":Resource(account),"accountRef":account.ID,"adapter":"clobotics","inFlight":0})};response=map[string]any{"sessions":sessions}
+            if len(q.Parameters)!=0{break};sessions:=[]any{};if client!=nil&&ctx.Err()==nil{sessions=append(sessions,map[string]any{"sessionID":id,"state":"active","resourceID":Resource(account),"accountRef":account.ID,"adapter":account.Provider,"inFlight":0})};response=map[string]any{"sessions":sessions}
         case "session.execute":
             if client==nil||len(q.Parameters)!=3||q.Parameters["sessionID"]!=id||q.Parameters["operation"]!="inspect"||q.Parameters["subset"]!="identity"{break}
             current,err:=s.Account(account.ID);if err!=nil||current!=account{return ErrUnavailable};identity,err:=client.Inspect(ctx);if err!=nil{return ErrUnavailable};mu.Lock();last=time.Now();mu.Unlock();response=map[string]any{"result":identity}

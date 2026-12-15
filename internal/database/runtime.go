@@ -23,7 +23,7 @@ import (
 )
 
 type Runtime struct{Store store.Store;Namespace string}
-type Startup struct{Profile janus.Profile `json:"profile"`;Account store.Account `json:"account"`;Pending bool `json:"pending"`;Enroll bool `json:"enroll"`;Socket string `json:"socket"`}
+type Startup struct{Profile janus.Profile `json:"profile"`;Account store.Account `json:"account"`;Pending bool `json:"pending"`;Enroll bool `json:"enroll"`;Socket string `json:"socket"`;UpgradeTLS bool `json:"upgradeTLS,omitempty"`}
 type Client struct{conn net.Conn;decoder *json.Decoder;mu sync.Mutex}
 func Dial(ctx context.Context,path string)(*Client,error){
     parent,err:=os.Lstat(filepath.Dir(path));if err!=nil{return nil,err};stat,ok:=parent.Sys().(*syscall.Stat_t);if !ok||!parent.IsDir()||parent.Mode().Perm()&0077!=0||stat.Uid!=uint32(os.Getuid()){return nil,errors.New("unsafe database socket directory")}
@@ -55,25 +55,33 @@ func(r Runtime)Disconnect(ctx context.Context,p janus.Profile)error{
     for _,path:=range paths{c,err:=Dial(ctx,path);if err!=nil{continue};reply,err:=c.Call(ctx,Request{Method:"status"});if err==nil&&reply.DeviceID==p.ID{_,err=c.Call(ctx,Request{Method:"disconnect"})};c.Close();if err!=nil{return err}}
     return nil
 }
-func(r Runtime)Ensure(ctx context.Context,p janus.Profile,a store.Account,pending bool)(string,error){
+func(r Runtime)Ensure(ctx context.Context,profile *janus.Profile,a store.Account,pending,upgradeTLS bool)(string,error){
+    p:=*profile
     unlock,err:=r.Store.Lock("mysql-owner");if err!=nil{return "",err};defer unlock()
-    if !pending{current,err:=r.Store.Get(p.ID);if err!=nil||current!=p{return "",errors.New("database target changed; select again")};path,err:=r.Find(ctx,p);if err!=nil||path!=""{return path,err}}
+    if !pending{
+        current,err:=r.Store.Get(p.ID);if err!=nil||current!=p{return "",errors.New("database target changed; select again")}
+        if !upgradeTLS{path,err:=r.Find(ctx,p);if err!=nil||path!=""{return path,err}}
+    }
     if err:=store.SecureDir(r.directory());err!=nil{return "",err}
     var token [12]byte;if _,err:=rand.Read(token[:]);err!=nil{return "",err}
     path:=filepath.Join(r.directory(),hex.EncodeToString(token[:])+".sock");if len(path)>100{return "",errors.New("database data directory is too long for a Unix socket")}
     accounts,err:=r.Store.Accounts();if err!=nil{return "",err};enroll:=true;for _,saved:=range accounts{if saved.ID==a.ID{enroll=false}}
-    input,_:=json.Marshal(Startup{Profile:p,Account:a,Pending:pending,Enroll:enroll,Socket:path})
+    input,_:=json.Marshal(Startup{Profile:p,Account:a,Pending:pending,Enroll:enroll,Socket:path,UpgradeTLS:upgradeTLS})
     executable,err:=os.Executable();if err!=nil{return "",err}
     cmd:=exec.Command(executable,"__mysql-owner");cmd.Stdin=bytes.NewReader(input);cmd.Stderr=os.Stderr;cmd.SysProcAttr=&syscall.SysProcAttr{Setsid:true}
     ready,err:=cmd.StdoutPipe();if err!=nil{return "",err}
     if err:=cmd.Start();err!=nil{return "",err}
     result:=make(chan string,1);go func(){scanner:=bufio.NewScanner(ready);if scanner.Scan(){result<-scanner.Text()}else{result<-""};_ = cmd.Wait()}()
+    timeout:=210*time.Second
+    if p.DatabaseTLS=="auto"||upgradeTLS{timeout+=270*time.Second}
     select{
     case line:=<-result:
         if line!="ready"{_ = cmd.Process.Kill();return "",parseStartupFailure(line,Target{Host:p.Host,Port:p.Port,User:p.User,Database:p.Database},pending)}
+        current,err:=r.Store.Get(p.ID);if err!=nil{return "",err}
+        *profile=current
         return path,nil
     case <-ctx.Done():_ = cmd.Process.Kill();return "",ctx.Err()
-    case <-time.After(210*time.Second):_ = cmd.Process.Kill();return "",errors.New("database approval timed out")
+    case <-time.After(timeout):_ = cmd.Process.Kill();return "",errors.New("database approval timed out")
     }
 }
 func(r Runtime)RunOwner(ctx context.Context,start Startup)error{
@@ -82,11 +90,22 @@ func(r Runtime)RunOwner(ctx context.Context,start Startup)error{
     if start.Account.ID!=p.AccountID||start.Account.Host!=p.Host||start.Account.Port!=p.Port||start.Account.User!=p.User{return errors.New("database account binding mismatch")}
     if !start.Enroll{account,err:=r.Store.Account(start.Account.ID);if err!=nil||account!=start.Account{return errors.New("database account changed")}}
     if !start.Pending{saved,err:=r.Store.Get(p.ID);if err!=nil||saved!=p{return errors.New("database target changed")}}
-    if err:=ValidateTarget(Target{Host:p.Host,Port:p.Port,User:p.User,Database:p.Database,CAPEM:p.DatabaseCA,TLSMode:p.DatabaseTLS});err!=nil{return err}
-    secret,err:=Password(ctx,start.Account,r.Namespace,start.Enroll,p.DatabaseTLS);if err!=nil{return err}
-    db,err:=Open(ctx,Target{Host:p.Host,Port:p.Port,User:p.User,Database:p.Database,CAPEM:p.DatabaseCA,TLSMode:p.DatabaseTLS},secret);for i:=range secret{secret[i]=0};if err!=nil{return err}
+    if start.Pending&&p.DatabaseTLSPin!=""{return errors.New("new device cannot supply a saved certificate")}
+    if start.UpgradeTLS{
+        if start.Pending||p.DatabaseTLS!="disabled"{return errors.New("invalid transport upgrade")}
+        p.DatabaseTLS="auto"
+    }
+    target:=ProfileTarget(p)
+    if err:=ValidateTarget(target);err!=nil{return err}
+    secret,err:=Password(ctx,start.Account,r.Namespace,start.Enroll,target.ApprovalMode());if err!=nil{return err}
+    db,p,err:=openInteractive(ctx,p,secret,func(ctx context.Context,t Target,fingerprint string)trustDecision{return confirmTransport(ctx,start.Account,t,fingerprint)})
+    for i:=range secret{secret[i]=0};if err!=nil{return err}
     defer db.Close()
-    if start.Pending{p,err=r.Store.RegisterMySQL(p,start.Account);if err!=nil{return err}}else{current,err:=r.Store.Get(p.ID);if err!=nil||current!=p{return errors.New("database changed during authentication")}}
+    if start.Pending{
+        p,err=r.Store.RegisterMySQL(p,start.Account);if err!=nil{return err}
+    }else if p!=start.Profile{
+        p,err=r.Store.SaveMySQLTransport(start.Profile,start.Account,p.DatabaseTLS,p.DatabaseTLSPin);if err!=nil{return err}
+    }else{current,err:=r.Store.Get(p.ID);if err!=nil||current!=p{return errors.New("database changed during authentication")}}
     listener,err:=net.ListenUnix("unix",&net.UnixAddr{Name:start.Socket,Net:"unix"});if err!=nil{return err};defer listener.Close();defer os.Remove(start.Socket)
     if err:=os.Chmod(start.Socket,0600);err!=nil{return err}
     currentAccount,err:=r.Store.Account(start.Account.ID);if err!=nil{return err};expected:=start.Account;expected.Name=currentAccount.Name;if currentAccount!=expected{return errors.New("account changed during authentication")};start.Account=currentAccount

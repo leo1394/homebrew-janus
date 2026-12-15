@@ -10,6 +10,14 @@ import (
     "time"
 )
 
+func mysqlGreeting(capabilities uint32)[]byte{
+    greeting:=[]byte{10};greeting=append(greeting,[]byte("8.0.0-test\x00")...);greeting=append(greeting,1,0,0,0)
+    greeting=append(greeting,[]byte("12345678")...);greeting=append(greeting,0,byte(capabilities),byte(capabilities>>8),45,2,0,byte(capabilities>>16),byte(capabilities>>24),21)
+    greeting=append(greeting,make([]byte,10)...);greeting=append(greeting,[]byte("abcdefghijkl\x00mysql_native_password\x00")...)
+    header:=make([]byte,4);binary.LittleEndian.PutUint32(header,uint32(len(greeting)))
+    return append(header,greeting...)
+}
+
 // A server without CLIENT_SSL must never receive a password response, even
 // when it advertises a supported password authentication plugin.
 func TestNoPlaintextFallback(t *testing.T){
@@ -18,11 +26,7 @@ func TestNoPlaintextFallback(t *testing.T){
     go func(){
         conn,err:=listener.Accept();if err!=nil{received<- -1;return};defer conn.Close();conn.SetDeadline(time.Now().Add(3*time.Second))
         capabilities:=uint32(1|512|32768|524288)
-        greeting:=[]byte{10};greeting=append(greeting,[]byte("8.0.0-test\x00")...);greeting=append(greeting,1,0,0,0)
-        greeting=append(greeting,[]byte("12345678")...);greeting=append(greeting,0,byte(capabilities),byte(capabilities>>8),45,2,0,byte(capabilities>>16),byte(capabilities>>24),21)
-        greeting=append(greeting,make([]byte,10)...);greeting=append(greeting,[]byte("abcdefghijkl\x00mysql_native_password\x00")...)
-        header:=make([]byte,4);binary.LittleEndian.PutUint32(header,uint32(len(greeting)))
-        if _,err:=conn.Write(append(header,greeting...));err!=nil{received<- -1;return}
+        if _,err:=conn.Write(mysqlGreeting(capabilities));err!=nil{received<- -1;return}
         buffer:=make([]byte,256);n,_:=conn.Read(buffer);received<-n
     }()
     host,port,_:=net.SplitHostPort(listener.Addr().String());number,_:=strconv.Atoi(port)

@@ -1,0 +1,27 @@
+name: janussqlite
+publish_to: none
+version: 1.0.0+1
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  sqflite: ^2.4.6
+  janus_sqlite_bridge:
+    path: ..
+flutter:
+  uses-material-design: true
+hooks:
+  user_defines:
+    sqlite3:
+      source: source
+      path: sqlite3.c
+      defines:
+        default_options: false
+        defines:
+          - SQLITE_THREADSAFE=1
+          - SQLITE_TEMP_STORE=2
+          - SQLITE_DQS=0
+          - SQLITE_ENABLE_SESSION
+          - SQLITE_ENABLE_PREUPDATE_HOOK
+          - SQLITE_ENABLE_COLUMN_METADATA

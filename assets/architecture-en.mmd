@@ -1,0 +1,73 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, PingFang SC, sans-serif","lineColor":"#7964ce","clusterBkg":"#f6f9ff","clusterBorder":"#85adf3","titleColor":"#163354"},"flowchart":{"curve":"monotoneX","nodeSpacing":24,"rankSpacing":54}}}%%
+flowchart LR
+  terminal["Terminal user<br/>SSH · Agent · SQLite"]:::caller
+  desktop["Desktop app<br/>NDJSON / stdio"]:::caller
+  nodes["Delegated client<br/>Local A2A or IPC"]:::caller
+  sql["Database user<br/>Interactive SQL"]:::caller
+  robot["Local agent<br/>Skill · stdio"]:::caller
+  browser["Extension<br/>Chrome · Edge"]:::caller
+  subgraph go["Janus Confidential CLI · Go"]
+    entry["spawn · connect<br/>Route by device type"]:::cmd_entry
+    bridge["bridge<br/>Desktop event stream"]:::cmd_bridge
+    delegate["agent a2x<br/>agent delegated"]:::cmd_delegate
+    database["spawn mysql<br/>or connect a saved DB"]:::cmd_database
+    managed["session serve<br/>Connection-bound lease"]:::cmd_managed
+    web["browser host<br/>Native Messaging"]:::cmd_web
+    master["OpenSSH master<br/>Socket reuse and terminal handoff"]:::runtime
+    sqlite["Mobile SQLite · read-only by default<br/>Flutter bridge, Android helper or snapshot"]:::runtime
+    personal["Personal agent session<br/>Instance routing, recovery, MCP allowlist"]:::runtime
+    service["agent service<br/>Separate owner and delegate sockets"]:::runtime
+    mysql["MySQL session process<br/>Managed reads reuse it. Writes need consent."]:::runtime
+    iam["CLI identity provider<br/>Tokens stay in the local process"]:::runtime
+    origin["Website credentials<br/>Origin and page checks before autofill"]:::runtime
+  end
+  server["SSH host<br/>Interactive shell"]:::target
+  phone["Android / iOS<br/>ADB · CoreDevice"]:::target
+  hex["Agenux<br/>A2X over SSH<br/>Server verifies grants"]:::target
+  db["MySQL<br/>Per-device TLS policy"]:::target
+  id["CLI IAM<br/>HTTPS"]:::target
+  site["HTTPS site<br/>Sign-in form"]:::target
+  folder["Private local storage<br/>Device and account records, history, profiles<br/>Separate 0600 files for exported grants"]:::local
+  shield["Swift native helper<br/>janus-keychain<br/>System auth, password and MFA prompts"]:::local
+  key["macOS Keychain<br/>Account passwords<br/>Exclusive session recovery tokens"]:::local
+
+  terminal --> entry
+  desktop --> bridge
+  nodes --> delegate
+  sql --> database
+  robot --> managed
+  browser --> web
+  entry --> master
+  entry --> sqlite
+  entry --> personal
+  bridge --> personal
+  delegate --> service
+  database --> mysql
+  managed --> mysql
+  managed --> iam
+  web --> origin
+
+  master --> server
+  sqlite --> phone
+  personal --> hex
+  service --> hex
+  mysql --> db
+  iam --> id
+  origin --> site
+
+  go -.- folder
+  go -.- shield
+  shield -.- key
+
+  classDef caller fill:#ffffff,stroke:#aea3ed,color:#163354
+  classDef cmd_entry fill:#e0f1ff,stroke:#8ac4fa,color:#11548e
+  classDef cmd_bridge fill:#ece9ff,stroke:#b2a5f8,color:#503f99
+  classDef cmd_delegate fill:#ece9ff,stroke:#b2a5f8,color:#503f99
+  classDef cmd_database fill:#ddf5ee,stroke:#76cfb2,color:#09664e
+  classDef cmd_managed fill:#dcf4fa,stroke:#82cfdf,color:#065d72
+  classDef cmd_web fill:#fce8ef,stroke:#f3a6bf,color:#993459
+  classDef runtime fill:#ffffff,stroke:#91b4ed,color:#163354
+  classDef target fill:#e7faf4,stroke:#69c9b1,color:#075e52
+  classDef local fill:#fff3db,stroke:#f1b651,color:#804600
+  linkStyle 15,16,17,18,19,20,21 stroke:#078973,stroke-width:2px
+  linkStyle 22,23,24 stroke:#cc850e,stroke-width:2px

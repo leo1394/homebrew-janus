@@ -20,6 +20,7 @@ import (
 
 var hostPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$`)
 var userPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
+var mysqlPinPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var idPattern = regexp.MustCompile(`^(terminal|agent|database):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type Store struct { Root string }
@@ -40,17 +41,23 @@ func Validate(p janus.Profile) error {
     if !hostPattern.MatchString(p.Host) || !userPattern.MatchString(p.User) || p.Port < 1 || p.Port > 65535 { return errors.New("invalid SSH user, host or port") }
     if !p.IsAgent() && !p.IsMySQL() && (p.DevicePlatform()!="terminal" || p.DeviceType()!="ssh") { return errors.New("unsupported device platform/type") }
     if p.IsMySQL(){
-        if p.DatabaseTLS!=""&&p.DatabaseTLS!="verify"&&p.DatabaseTLS!="disabled"{return errors.New("invalid database TLS mode")};if p.DatabaseTLS=="disabled"&&p.DatabaseCA!=""{return errors.New("CA cannot be used with disabled TLS")}
+        if p.DatabaseTLS!=""&&p.DatabaseTLS!="auto"&&p.DatabaseTLS!="verify"&&p.DatabaseTLS!="disabled"{return errors.New("invalid database TLS mode")};if p.DatabaseTLS=="disabled"&&p.DatabaseCA!=""{return errors.New("CA cannot be used with disabled TLS")}
+        if p.DatabaseTLSPin!=""&&(p.DatabaseTLS!="auto"||p.DatabaseCA!=""||!mysqlPinPattern.MatchString(p.DatabaseTLSPin)){return errors.New("invalid database TLS fingerprint")}
         if !accountIDPattern.MatchString(p.AccountID)||len(p.Database)>64||strings.ContainsAny(p.Database,"\x00\r\n")||len(p.DatabaseCA)>65536{return errors.New("invalid database account or target")}
-    }else if p.AccountID!=""||p.Database!=""||p.DatabaseCA!=""||p.DatabaseTLS!=""{return errors.New("database metadata on non-database device")}
+    }else if p.AccountID!=""||p.Database!=""||p.DatabaseCA!=""||p.DatabaseTLS!=""||p.DatabaseTLSPin!=""{return errors.New("database metadata on non-database device")}
     if p.AgentTransport!="" && (!p.IsAgent() || (p.AgentTransport!="subsystem" && p.AgentTransport!="stdio")) { return errors.New("invalid agent transport") }
     if p.InstanceName!="" && (!p.IsAgent() || !janus.ValidAgentType(p.InstanceName)) { return errors.New("invalid named agent instance") }
     if len(p.InstanceID)>256 || strings.ContainsAny(p.InstanceID,"\x00\r\n\t\x1b") { return errors.New("invalid agent instance ID") }
     if len(p.LastSession)>1024 || strings.ContainsAny(p.LastSession,"\x00\r\n\x1b") { return errors.New("invalid agent session") }
     if p.ID != "" && !idPattern.MatchString(p.ID) { return errors.New("invalid device ID") }
-    if strings.TrimSpace(p.Name) == "" || len(p.Name) > 800 || strings.ContainsAny(p.Name, "\x00\r\n\t\x1b") { return errors.New("invalid device name") }
-    for _, r := range p.Name { if r < 32 || r == 127 { return errors.New("invalid device name") } }
+    if err := ValidateDeviceName(p.Name); err != nil { return err }
     if p.PersistSeconds < 0 || p.PersistSeconds > 86400 { return errors.New("invalid master persistence") }
+    return nil
+}
+
+func ValidateDeviceName(name string) error {
+    if strings.TrimSpace(name) == "" || len(name) > 800 { return errors.New("invalid device name") }
+    for _, r := range name { if r < 32 || r == 127 { return errors.New("invalid device name") } }
     return nil
 }
 
@@ -185,6 +192,12 @@ func (s Store) Get(id string) (janus.Profile, error) {
 
 func (s Store) Rename(id, name string) error {
     unlock, err := s.Lock("registry"); if err != nil { return err }; defer unlock()
+    return s.RenameLocked(id, name)
+}
+
+// RenameLocked lets the CLI check names across registries under the same
+// registry lock. The caller must hold s.Lock("registry").
+func (s Store) RenameLocked(id, name string) error {
     rows, err := s.List(); if err != nil { return err }
     found := false
     for i, p := range rows {

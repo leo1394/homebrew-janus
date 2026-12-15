@@ -22,6 +22,22 @@ func HelperPath()(string,error){
     info,err:=os.Stat(helper);if err!=nil||info.Mode().Perm()&0111==0{return "",errors.New("native Keychain helper is unavailable; rebuild or reinstall Janus")};return helper,nil
 }
 
+// This request contains public endpoint metadata only. A missing helper,
+// dismissed dialog, timeout or unexpected reply never grants an exception.
+func confirmTransport(ctx context.Context,a store.Account,target Target,fingerprint string)trustDecision{
+    if a.Provider!="mysql"||a.User!=target.User||a.Port!=target.Port||a.Host!=target.Host{return ""}
+    helper,err:=HelperPath();if err!=nil{return ""}
+    id:=a.CredentialID;if id==""{id=a.ID}
+    request,err:=json.Marshal(map[string]string{"operation":"transport","provider":"mysql","accountId":id,"user":a.User,"host":a.Host,"port":strconv.Itoa(a.Port),"tlsMode":"auto","fingerprint":fingerprint,"previousFingerprint":target.TLSPin})
+    if err!=nil{return ""}
+    bounded,cancel:=context.WithTimeout(ctx,180*time.Second);defer cancel()
+    cmd:=exec.CommandContext(bounded,helper,"--database-credential")
+    cmd.Stdin=bytes.NewReader(request)
+    reply,err:=cmd.Output();if err!=nil||bounded.Err()!=nil{return ""}
+    switch trustDecision(reply){case trustOnce:return trustOnce;case trustRemember:return trustRemember}
+    return ""
+}
+
 // Password is owner-process-only. It never accepts a caller-selected helper path.
 // The helper independently verifies the exact live signed parent and output pipe.
 func Password(ctx context.Context,a store.Account,namespace string,enroll bool,tlsMode ...string)([]byte,error){
@@ -41,7 +57,13 @@ func credentialOperationWithBrowser(ctx context.Context,a store.Account,namespac
     scope,task,idle:="","","";if len(tlsMode)>3{scope=tlsMode[1];task=tlsMode[2];idle=tlsMode[3]}
     access:="";if len(tlsMode)>4{access=tlsMode[4]}
     candidate:="";if a.Provider=="website"&&operation=="delete"{candidate=a.CandidateCredentialID}
-    request,err:=json.Marshal(map[string]string{"sqlAccess":access,"sqlDatabase":scope,"sqlTask":task,"sqlIdleMinutes":idle,"candidateAccountId":candidate,"accountId":credentialID,"host":a.Host,"user":a.User,"port":strconv.Itoa(a.Port),"operation":operation,"namespace":namespace,"tlsMode":mode,"provider":a.Provider,"environment":a.Environment,"websiteOrigin":a.WebsiteOrigin,"browser":browser});if err!=nil{return nil,err}
+    fields:=map[string]string{"sqlAccess":access,"sqlDatabase":scope,"sqlTask":task,"sqlIdleMinutes":idle,"candidateAccountId":candidate,"accountId":credentialID,"host":a.Host,"user":a.User,"port":strconv.Itoa(a.Port),"operation":operation,"namespace":namespace,"tlsMode":mode,"provider":a.Provider,"environment":a.Environment,"websiteOrigin":a.WebsiteOrigin,"browser":browser}
+    if a.Provider==store.IAMProvider{
+        if !a.ValidIAMBinding()||a.IAMNeedsRotation&&operation!="delete"{return nil,errors.New("IAM credential requires a verified rotation")}
+        fields["iamNamespace"]=a.IAMNamespace
+        if a.IAMNeedsRotation{fields["legacyIAMDelete"]="1"}
+    }
+    request,err:=json.Marshal(fields);if err!=nil{return nil,err}
     bounded,cancel:=context.WithTimeout(ctx,190*time.Second);defer cancel()
     cmd:=exec.CommandContext(bounded,helper,"--database-credential");cmd.Stdin=bytes.NewReader(request)
     // Retain only a bounded in-memory diagnostic, and return allowlisted codes.

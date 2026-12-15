@@ -14,23 +14,34 @@ import (
     "github.com/leo1394/homebrew-janus/internal/a2x"
     "github.com/leo1394/homebrew-janus/internal/database"
     "github.com/leo1394/homebrew-janus/internal/deviceprofile"
+    "github.com/leo1394/homebrew-janus/internal/mobile"
     "github.com/leo1394/homebrew-janus/internal/store"
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
 
 type sshProfileCollector interface{CollectProfile(context.Context,janus.Profile)error}
-func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db database.Runtime,selectDevice func(*cobra.Command,[]string)(janus.Profile,error),complete func(*cobra.Command,[]string,string)([]string,cobra.ShellCompDirective)){
-    var refresh,asJSON,showAll bool;var databaseName,table string
-    command:=&cobra.Command{Use:"profile [ID|NAME]",Short:"View a cached device profile or explicitly refresh it.",Long:"Show locally cached SSH system information, agent capabilities or MySQL metadata. Cached observations are descriptive, not authorization. Reading does not connect or request credentials. --refresh uses the normal connection approval when required. MySQL table details are collected only when explicitly selected; no business rows are read.",Args:cobra.MaximumNArgs(1),Example:"  janus profile\n  janus profile server-name --refresh\n  janus profile database-name --database app --table orders --refresh\n  janus profile database-name --show-all --refresh\n  janus profile server-name --json",RunE:func(cmd *cobra.Command,args []string)error{
+func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db database.Runtime,m *mobile.Runtime,complete func(*cobra.Command,[]string,string)([]string,cobra.ShellCompDirective)){
+    var refresh,asJSON,showAll,onlyMobile bool;var databaseName,table string
+    command:=&cobra.Command{Use:"profile [ID|NAME]",Short:"View a cached device profile or explicitly refresh it.",Long:"Show locally cached SSH system information, agent capabilities, Android and iOS details, mobile SQLite schema or MySQL metadata. iOS profiles include the native UDID. Use --mobile to select only phones and their SQLite databases. Reading does not connect or request credentials. --refresh uses the normal connection approval when required. MySQL table details are collected only when explicitly selected; no business rows are read.",Args:cobra.MaximumNArgs(1),Example:"  janus profile\n  janus profile --mobile\n  janus profile MOBILE_ID --json\n  janus profile server-name --refresh\n  janus profile database-name --database app --table orders --refresh\n  janus profile database-name --show-all --refresh\n  janus profile server-name --json",RunE:func(cmd *cobra.Command,args []string)error{
         if showAll&&(databaseName!=""||table!=""){return errors.New("--show-all cannot be combined with --database or --table")}
         if table!=""&&databaseName==""{return errors.New("--table requires --database")}
         if len(databaseName)>64||len(table)>64{return errors.New("database and table names must be at most 64 bytes")}
-        p,err:=selectDevice(cmd,args);if err!=nil{return err}
+        rows,phones,err:=profileDevices(s,m,onlyMobile);if err!=nil{return err}
+        var p janus.Profile
+        if len(args)==0{
+            if onlyMobile&&len(rows)==0{return errors.New("no cached mobile devices; run janus devices --mobile")}
+            p,err=pickSavedDevice(cmd,rows,"Select device")
+        }else{
+            p,err=resolveProfile(rows,phones,args[0])
+        }
+        if err!=nil{return err}
         if (showAll||databaseName!=""||table!="")&&!p.IsMySQL(){return errors.New("database profile options require a MySQL device")}
+        if p.IsSQLite(){return sqliteProfile(cmd,s,m,p,phones,refresh,asJSON)}
+        if h,ok:=phones[p.ID];ok{return showMobileProfile(cmd,m,p,h,refresh,asJSON)}
         if refresh{
             switch{
             case p.IsMySQL():
-                account,err:=s.Account(p.AccountID);if err!=nil{return err};path,err:=db.Ensure(cmd.Context(),p,account,false);if err!=nil{return err}
+                account,err:=s.Account(p.AccountID);if err!=nil{return err};path,err:=db.Ensure(cmd.Context(),&p,account,false,false);if err!=nil{return reportMySQLStartup(cmd,err)}
                 if err:=db.RefreshProfile(cmd.Context(),p,path,databaseName,table);err!=nil{return err}
                 if showAll{if err:=refreshAllDatabases(cmd.Context(),s,db,p,path);err!=nil{return err}}
             case p.IsAgent():
@@ -50,6 +61,7 @@ func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db 
         return nil
     }}
     command.ValidArgsFunction=complete
+    command.Flags().BoolVar(&onlyMobile,"mobile",false,"Limit profiles to Android, iOS and mobile SQLite devices")
     command.Flags().BoolVar(&refresh,"refresh",false,"Collect through an authorized connection; prompt if required")
     command.Flags().BoolVar(&showAll,"show-all",false,"Show all visible database profiles; --refresh also collects their table directories")
     command.Flags().BoolVar(&asJSON,"json",false,"Print cached observations and timestamps as JSON")

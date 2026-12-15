@@ -3,6 +3,7 @@ package database
 import (
     "context"
     "crypto/rand"
+    "crypto/tls"
     "database/sql"
     "encoding/hex"
     "errors"
@@ -51,7 +52,16 @@ func(s *Sessions)open(ctx context.Context,readOnly bool)(SessionInfo,error){
     s.mu.Lock();defer s.mu.Unlock()
     if !s.accepting{return SessionInfo{},errors.New("database is disconnected; new sessions are disabled")}
     if len(s.sessions)>=8{return SessionInfo{},errors.New("database session limit reached")}
-    conn,err:=s.db.Conn(ctx);if err!=nil{return SessionInfo{},errors.New("cannot open database session")}
+    conn,err:=s.db.Conn(ctx);if err!=nil{
+        // A reused owner opens fresh physical connections. Stop admitting new
+        // sessions if TLS changes and let the next interactive connect recheck.
+        var verification *tls.CertificateVerificationError
+        if errors.As(err,&verification)||errors.Is(err,mysql.ErrNoTLS){
+            s.accepting=false
+            return SessionInfo{},errors.New("MySQL TLS verification failed while opening a new session. Reconnect to check the server certificate and TLS settings.")
+        }
+        return SessionInfo{},errors.New("cannot open database session")
+    }
     var id [16]byte;if _,err:=rand.Read(id[:]);err!=nil{conn.Close();return SessionInfo{},err}
     info:=SessionInfo{ID:hex.EncodeToString(id[:]),DeviceID:s.deviceID,State:"active",LastUsed:time.Now()}
     s.sessions[info.ID]=&sqlSession{info:info,conn:conn,readOnly:readOnly}

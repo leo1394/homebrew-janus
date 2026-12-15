@@ -2,23 +2,21 @@
 
 # Integrating Agent CLIs with Janus
 
-This guide covers Janus 0.1.8. Janus handles native approval, Keychain access, remote sign-in and token ownership. The CLI requests operations through a restricted session without receiving passwords or tokens. The built-in provider is currently `clobotics`; other CLIs require a provider implementation and registration, not just a configured URL.
+Janus handles native approval, Keychain access and IAM sign-in. An integrated CLI inspects the identity over a restricted session. Passwords and tokens stay with Janus. Check that the IAM service supports the protocol below before enrollment.
 
 ## 1. Register an account
 
 ```sh
-janus credential --add clobotics --environment test --username USER --json
+janus credential --add iam --iam-host iam.example.com --environment test --username USER --json
 ```
 
 The user enters the password only in Janus native UI. Use the successful response's `resourceID` for subsequent session requests, or read the account `id` from `janus credential --json`. Treat IDs as opaque identifiers. The current format is `janusacc-xxxx-xxxx-xxxx-xxxxxxxxxxxx`; do not generate IDs or derive them from usernames. Existing clients should rediscover current IDs rather than retain an older ID format.
 
-The integrated Clobotics user entry point is:
+Replace `iam.example.com` with a hostname without a scheme, port or path. Janus uses HTTPS on port 443 and refuses redirects. Native approval binds the host, header namespace, environment and user. Session requests select a saved resource ID and cannot override its destination.
 
-```sh
-clobotics auth login --confidential --resource ACCOUNT_ID --idle-timeout 15m
-```
+The adapter calls `POST /api/v1/auth/login`, `GET /api/v1/auth/me` and `POST /api/v1/auth/logout`. It expects HTTP 200 with JSON containing `code: 0`, with login and identity results under `data`. Headers default to `X-IAM-Environment`, `X-IAM-User-ID` and `X-IAM-Tenant-ID`. Use `--iam-namespace example` at enrollment to change the middle component. Other authentication protocols require separate adapters.
 
-Use a Clobotics version that includes the Janus integration. Passwords must never appear in chat, command arguments, environment variables, logs or CLI configuration.
+Legacy passwords without a host binding cannot be reused. On `credential_rotation_required`, verify the saved host and run `janus credential --rotate ACCOUNT_ID` to revalidate in the native dialog. Successful rotation preserves the account ID and previous Keychain item. Keep passwords out of chat, arguments, environment variables, logs and configuration.
 
 ## 2. Start the authorization process
 
@@ -81,9 +79,9 @@ Users can also manage sessions with `janus session list`, `janus session close S
 
 ## 5. Add another CLI/provider
 
-The current endpoint allows Clobotics identity inspection only. It does not forward arbitrary URLs, HTTP headers or business requests. To add a provider:
+The current endpoint allows IAM identity inspection only. It does not forward arbitrary URLs, HTTP headers or business requests. To add a provider:
 
-1. Register provider metadata and constraints in `internal/store/accounts.go`. Keep business-system names inside the provider rather than introducing generic Janus command keywords.
+1. Register provider metadata and constraints in `internal/store/accounts.go`. Keep deployment names and hosts out of shared code, documentation and diagrams.
 2. Implement sign-in, identity verification, token lifecycle and sign-out in `internal/cliprovider/`. Keep tokens in Janus and return only allowlisted fields.
 3. Integrate account enrollment, recovery and the appropriate display name/icon in `pkg/cli/credentials.go` and the native helper. Preserve signing, parent-process verification and Keychain policies.
 4. Define an explicit operation allowlist and parameter/result schemas for `session.execute`. Business APIs require deliberate implementation, not returning a token to the CLI.

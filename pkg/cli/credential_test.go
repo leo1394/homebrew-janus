@@ -34,7 +34,7 @@ func TestCredentialPickerEligibility(t *testing.T){
         {ID:"terminal:ssh",Name:"ssh"},
         {ID:"other",Platform:"ios",Type:"usb"},
     }
-    accounts:=[]store.Account{{ID:"linked",Provider:"mysql"},{ID:"free",Provider:"mysql"},{ID:"cli",Provider:"clobotics",Environment:"test"},{ID:"unknown",Provider:"future"}}
+    accounts:=[]store.Account{{ID:"linked",Provider:"mysql"},{ID:"free",Provider:"mysql"},{ID:"cli",Provider:store.IAMProvider,Environment:"test"},{ID:"unknown",Provider:"future"}}
     for operation,want:=range map[string][]string{"rotate":{"ssh","ai","db","linked","free","cli"},"edit":{"linked","free","cli"},"remove":{"free","cli"}}{
         t.Run(operation,func(t *testing.T){
             target,err:=chooseCredentialTarget(rows,accounts,operation,func(candidates []selector.Candidate)(selector.Candidate,bool,error){
@@ -82,4 +82,16 @@ func TestCredentialEditRejectsDeviceAndOmitsDeviceCompletion(t *testing.T){
     out,err=execute(t,s,"__complete","credential","--edit","ali");if err!=nil||!strings.Contains(out,a.Name){t.Fatal(out,err)}
     current,err:=s.Account(a.ID);if err!=nil||current!=a{t.Fatal("device edit changed account",err)}
     out,err=execute(t,s,"credential","--help");if err!=nil||strings.Contains(out,"MYSQL_DEVICE_ID")||!strings.Contains(out,"--edit accepts only"){t.Fatal(out,err)}
+}
+
+func TestIAMEnrollmentRequiresExplicitHost(t *testing.T){
+    s:=store.Store{Root:filepath.Join(t.TempDir(),"base")}
+    help,err:=execute(t,s,"credential","--help");if err!=nil||!strings.Contains(help,"--iam-host"){t.Fatal("IAM enrollment flag missing",err)}
+    for _,args:=range [][]string{
+        {"credential","--add","iam","--environment","test","--username","alice"},
+        {"credential","--add","iam","--iam-host","https://example.test/path","--environment","test","--username","alice"},
+        {"credential","--iam-host","iam.example.test","--rotate","missing"},
+    }{
+        if _,err:=execute(t,s,args...);err==nil{t.Fatal("invalid IAM enrollment accepted",args)}
+    }
 }

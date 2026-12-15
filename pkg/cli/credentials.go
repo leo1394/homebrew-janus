@@ -24,8 +24,9 @@ import (
 
 func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cobra.Command{
     var rotate,edit,remove,asJSON,connect bool
-    var add,environment,username,websiteURL,websiteDomain,accountName,browser string
+    var add,iamHost,iamNamespace,environment,username,websiteURL,websiteDomain,accountName,browser string
     command:=&cobra.Command{Use:"credential [--rotate|--edit|--remove|--connect] [ID|NAME]",Short:"Manage credentials by account or device ID/name.",Long:"List saved accounts and manage credentials. Omit ID|NAME with an operation to select an eligible account or device interactively.\n\n--rotate (also available as janus rotate) accepts an account or device ID/name. SSH and Agent devices rotate their SSH credentials; MySQL devices resolve to their linked account. SSH, MySQL and CLI replacement credentials are verified before selection; the old Keychain item is retained. Website passwords are staged until the user confirms login in the extension.\n--edit accepts only a MySQL, website or CLI provider account ID/name; website replacements require explicit user confirmation after testing.\n--remove deletes an unreferenced account and its selected Keychain credential (plus any staged website candidate). Previous credential items remain preserved. Use janus remove ID|NAME to remove an account or device.",Example:"  janus credential --add website --domain example.com --username alice\n  janus credential --connect ACCOUNT_ID\n  janus credential --rotate\n  janus credential --edit\n  janus credential --remove\n  janus credential --rotate macOS-Runner\n  janus credential --rotate ACCOUNT_ID\n  janus credential --edit ACCOUNT_ID\n  janus remove ACCOUNT_OR_DEVICE_ID",Args:cobra.MaximumNArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
+        if add!=store.IAMProvider&&(cmd.Flags().Changed("iam-host")||cmd.Flags().Changed("iam-namespace")){return errors.New("IAM options require --add iam")}
         if add=="website"{
             if len(args)!=0{return errors.New("website add does not accept an existing account")}
             if cmd.Flags().Changed("domain")&&cmd.Flags().Changed("url"){return errors.New("use either --domain or --url, not both")}
@@ -49,8 +50,8 @@ func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cob
             fmt.Fprintln(cmd.OutOrStdout(),"Website opened. Click the Janus extension and select the account to request native approval; login is not yet verified.");return nil
         }
         if add!=""{
-            if add!="clobotics"||len(args)!=0{return errors.New("use credential --add clobotics --environment ENV --username USER")}
-            account,err:=s.PrepareCLIAccount(username,environment);if err!=nil{return err}
+            if add!=store.IAMProvider||len(args)!=0||iamHost==""||environment==""||username==""||cmd.Flags().Changed("domain")||cmd.Flags().Changed("url"){return errors.New("use credential --add iam --iam-host HOST --environment ENV --username USER")}
+            account,err:=s.PrepareCLIAccount(username,environment,iamHost,iamNamespace);if err!=nil{return err}
             secret,err:=database.Password(cmd.Context(),account,db.Namespace,true);if err!=nil{return err}
             client:=cliprovider.New(account);defer client.Close();err=client.Login(cmd.Context(),secret);for i:=range secret{secret[i]=0};if err!=nil{return err}
             if err:=s.RegisterCLIAccount(account);err!=nil{return err};return json.NewEncoder(cmd.OutOrStdout()).Encode(cliprovider.Metadata(account))
@@ -94,15 +95,16 @@ func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cob
             if err:=s.ReplaceAccount(a,replacement);err!=nil{return err}
             fmt.Fprintln(cmd.OutOrStdout(),"Candidate saved. Original credential remains selected. Test the candidate in the browser extension, then explicitly confirm successful login.");return nil
         }
-        if a.Provider=="clobotics"{
+        if a.Provider==store.IAMProvider{
+            replacement.IAMNeedsRotation=false
             secret,err:=database.Password(cmd.Context(),replacement,db.Namespace,true);if err!=nil{return err}
             client:=cliprovider.New(replacement);defer client.Close();err=client.Login(cmd.Context(),secret);for i:=range secret{secret[i]=0};if err!=nil{return err}
             if err:=s.ReplaceAccount(a,replacement);err!=nil{return err};fmt.Fprintln(cmd.OutOrStdout(),"CLI provider credential verified and replaced; old item retained.");return nil
         }
         rows,err:=s.List();if err!=nil{return err}
         target:=database.Target{Host:a.Host,Port:a.Port,User:a.User}
-        for _,p:=range rows{if p.AccountID==a.ID{target.Database=p.Database;target.CAPEM=p.DatabaseCA;target.TLSMode=p.DatabaseTLS;break}}
-        secret,err:=database.Password(cmd.Context(),replacement,db.Namespace,true,target.TLSMode);if err!=nil{return err}
+        for _,p:=range rows{if p.AccountID==a.ID{target=database.ProfileTarget(p);break}}
+        secret,err:=database.Password(cmd.Context(),replacement,db.Namespace,true,target.ApprovalMode());if err!=nil{return err}
         connection,err:=database.Open(cmd.Context(),target,secret);for i:=range secret{secret[i]=0}
         if err!=nil{return errors.New("replacement credential verification failed; original selection retained; staged Keychain item retained")};connection.Close()
         if err:=s.ReplaceAccount(a,replacement);err!=nil{return err}
@@ -113,8 +115,10 @@ func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cob
     command.Flags().StringVar(&websiteURL,"url","","HTTP(S) login URL; preserve path, discard query/fragment; match accounts by exact origin")
     command.Flags().StringVar(&accountName,"name","","Website account display name")
     command.Flags().StringVar(&browser,"browser","chrome","Browser for --connect: chrome or edge")
-    command.Flags().StringVar(&add,"add","","Add a clobotics or website account using native password entry")
-    command.Flags().StringVar(&environment,"environment","","CLI provider environment: dev, test, prod, prod-us")
+    command.Flags().StringVar(&add,"add","","Add an IAM or website account using native password entry")
+    command.Flags().StringVar(&iamHost,"iam-host","","IAM hostname for enrollment (HTTPS on port 443)")
+    command.Flags().StringVar(&iamNamespace,"iam-namespace","iam","IAM protocol header namespace (X-<namespace>-Environment)")
+    command.Flags().StringVar(&environment,"environment","","IAM environment, e.g. test or prod")
     command.Flags().StringVar(&username,"username","","Account username")
     command.Flags().BoolVar(&rotate,"rotate",false,"Rotate credentials by account or device ID/name; preserve the previous entry")
     command.Flags().BoolVar(&edit,"edit",false,"Replace an account password; website candidates require explicit browser login confirmation")
@@ -130,7 +134,7 @@ func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cob
 func chooseCredentialTarget(rows []janus.Profile,accounts []store.Account,operation string,pick func([]selector.Candidate)(selector.Candidate,bool,error))(string,error){
     if operation!="rotate"&&operation!="edit"&&operation!="remove"{return "",errors.New("unknown credential operation")}
     candidates:=[]selector.Candidate{};targets:=map[string]string{};referenced:=map[string]bool{};supported:=map[string]bool{}
-    for _,a:=range accounts{supported[a.ID]=a.Provider=="mysql"||a.Provider=="clobotics"||a.Provider=="website"}
+    for _,a:=range accounts{supported[a.ID]=a.Provider=="mysql"||a.Provider==store.IAMProvider||a.Provider=="website"}
     rows=append([]janus.Profile(nil),rows...)
     sort.SliceStable(rows,func(i,j int)bool{return janus.PlatformOrder(rows[i].DevicePlatform())<janus.PlatformOrder(rows[j].DevicePlatform())})
     for _,p:=range rows{

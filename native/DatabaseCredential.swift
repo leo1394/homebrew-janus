@@ -3,6 +3,47 @@ import Foundation
 import Security
 import Darwin
 
+private func confirmMySQLTransport(_ request: [String: String], _ binding: String, _ parent: pid_t, _ team: String) throws -> Never {
+    let fingerprint = request["fingerprint"] ?? ""
+    let previous = request["previousFingerprint"] ?? ""
+    for value in [fingerprint, previous] where !value.isEmpty {
+        guard value.utf8.count == 64, value.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { fail("invalid certificate fingerprint") }
+    }
+    guard previous.isEmpty || !fingerprint.isEmpty && previous != fingerprint else { fail("invalid transport change") }
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    let dialog = NSAlert()
+    dialog.alertStyle = .warning
+    let plain = fingerprint.isEmpty
+    dialog.messageText = plain ? localized("MySQL encryption unavailable", "MySQL 连接无法加密") :
+        (previous.isEmpty ? localized("Cannot verify MySQL server identity", "无法验证 MySQL 服务器身份") : localized("MySQL server certificate changed", "MySQL 服务器证书已更换"))
+    var details = binding + "\n\n"
+    if plain {
+        details += localized("The server did not advertise TLS. An unencrypted connection can expose credentials and data. Cancel unless you have verified the network and server.", "服务器未声明支持 TLS。未加密连接可能暴露凭据和数据。请先确认网络和服务器可信，否则请取消。")
+    } else {
+        details += localized("The connection will be encrypted. Verify this certificate fingerprint with the server administrator before trusting it.", "连接仍会加密。请先与服务器管理员核对证书指纹，再决定是否信任。")
+        details += "\n\nSHA-256\n" + fingerprint.uppercased()
+        if !previous.isEmpty { details += localized("\n\nPrevious SHA-256\n", "\n\n原 SHA-256\n") + previous.uppercased() }
+    }
+    details += localized("\n\nOnce applies to this connection and its shared sessions. Remember saves this choice for this device after a successful login.", "\n\n仅本次适用于当前连接及其共享会话。选择记住后，登录成功才会为此设备保存该设置。")
+    dialog.informativeText = details
+    dialog.addButton(withTitle: localized("Cancel", "取消"))
+    dialog.addButton(withTitle: plain ? localized("Connect Once", "仅本次允许明文") : localized("Trust Once", "仅本次信任"))
+    dialog.addButton(withTitle: plain ? localized("Allow and Remember", "允许明文并记住") : localized("Trust and Remember", "信任并记住"))
+    dialog.buttons[0].keyEquivalent = "\r"
+    NSApp.activate(ignoringOtherApps: true)
+    let timer = Timer(timeInterval: 0.25, repeats: true) { _ in
+        if getppid() != parent { NSApp.abortModal();dialog.window.orderOut(nil) }
+    }
+    RunLoop.main.add(timer, forMode: .modalPanel)
+    let choice = dialog.runModal()
+    timer.invalidate()
+    guard choice == .alertSecondButtonReturn || choice == .alertThirdButtonReturn else { exit(2) }
+    _ = try checkedMigrationParent(parent, team, expectedIdentifier: "com.janus.ai.confidential.cli")
+    FileHandle.standardOutput.write(Data((choice == .alertSecondButtonReturn ? "once" : "remember").utf8))
+    exit(0)
+}
+
 // Separate entry point: the existing OpenSSH-only consumer check is unchanged.
 // Only the signed Janus owner process receives data through its private pipe.
 func runDatabaseCredential() -> Never {
@@ -17,15 +58,26 @@ func runDatabaseCredential() -> Never {
         let data = FileHandle.standardInput.readData(ofLength: 8193)
         guard data.count <= 8192,
               let request = try JSONSerialization.jsonObject(with: data) as? [String: String],
-              Set(request.keys).isSubset(of: ["accountId", "host", "user", "port", "operation", "namespace", "tlsMode", "provider", "environment", "websiteOrigin", "browser", "candidateAccountId", "sqlDatabase", "sqlTask", "sqlIdleMinutes", "sqlAccess"]),
+              Set(request.keys).isSubset(of: ["accountId", "host", "user", "port", "operation", "namespace", "tlsMode", "provider", "environment", "iamNamespace", "legacyIAMDelete", "websiteOrigin", "browser", "candidateAccountId", "sqlDatabase", "sqlTask", "sqlIdleMinutes", "sqlAccess", "fingerprint", "previousFingerprint"]),
               let account = request["accountId"], account.range(of: "^account:[a-f0-9]{32}$", options: .regularExpression) != nil,
               let host = request["host"], host.range(of: "^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$", options: .regularExpression) != nil,
               let user = request["user"], !user.isEmpty, user.utf8.count <= 254, user.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }),
               let port = request["port"], let number = Int(port), (1...65535).contains(number),
-              let operation = request["operation"], ["read", "enroll", "delete", "confirm"].contains(operation) else { fail("invalid database credential request") }
+              let operation = request["operation"], ["read", "enroll", "delete", "confirm", "transport"].contains(operation) else { fail("invalid database credential request") }
         let provider = request["provider"] ?? "mysql"
         let environment = request["environment"] ?? ""
-        guard provider == "website" || provider == "mysql" || (provider == "clobotics" && host == "iam.clobotics.cn" && number == 443 && ["dev", "test", "prod", "prod-us"].contains(environment)) else { fail("invalid provider binding") }
+        let isCLI = provider == "iam"
+        let iamNamespace = request["iamNamespace"] ?? ""
+        if isCLI {
+            let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+            guard number == 443, labels.count > 1,
+                  labels.allSatisfy({ $0.range(of: #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z"#, options: .regularExpression) != nil }),
+                  environment.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}\z"#, options: .regularExpression) != nil,
+                  iamNamespace.range(of: #"^[a-z][a-z0-9-]{0,31}\z"#, options: .regularExpression) != nil,
+                  (request["tlsMode"] ?? "verify") == "verify" else { fail("invalid IAM binding") }
+        } else {
+            guard (provider == "website" || provider == "mysql") && environment.isEmpty && iamNamespace.isEmpty else { fail("invalid provider binding") }
+        }
         let isWebsite = provider == "website"
         if !isWebsite && user.range(of: "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$", options: .regularExpression) == nil { fail("invalid account username") }
         let websiteOrigin = request["websiteOrigin"] ?? ""
@@ -34,11 +86,15 @@ func runDatabaseCredential() -> Never {
             guard let url = URLComponents(string: websiteOrigin), ["http", "https"].contains(url.scheme ?? ""), url.host?.lowercased() == host.lowercased(), (url.port ?? (url.scheme == "http" ? 80 : 443)) == number, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, url.path.isEmpty, ["", "Chrome", "Edge"].contains(browser) else { fail("invalid website origin binding") }
         }
         if isWebsite && operation == "read" { try checkedWebsiteBrowser(parent, browser) }
-        let isCLI = provider == "clobotics"
-        let kind = isWebsite ? localized("Website", "网站") : (isCLI ? "Clobotics CLI" : "MySQL")
+        let kind = isWebsite ? localized("Website", "网站") : (isCLI ? "CLI IAM" : "MySQL")
         let tlsMode = request["tlsMode"] ?? "verify"
-        guard ["verify", "disabled"].contains(tlsMode) else { fail("invalid TLS mode") }
-        let transportNotice = tlsMode == "disabled" ? localized("\nTLS disabled: this connection is not encrypted.", "\nTLS 已禁用：此连接未加密。") : ""
+        guard ["verify", "disabled"].contains(tlsMode) || (provider == "mysql" && ["auto", "pinned"].contains(tlsMode)) else { fail("invalid TLS mode") }
+        if operation == "transport" {
+            guard provider == "mysql", tlsMode == "auto", request["fingerprint"] != nil, request["previousFingerprint"] != nil else { fail("invalid transport request") }
+            try confirmMySQLTransport(request, user + "@" + host.lowercased() + ":" + port, parent, team)
+        }
+        let transportNotice = tlsMode == "disabled" ? localized("\nTLS disabled: this connection is not encrypted.", "\nTLS 已禁用：此连接未加密。") :
+            (tlsMode == "pinned" ? localized("\nTLS uses the saved server certificate fingerprint.", "\nTLS 使用已保存的服务器证书指纹。") : "")
         let sqlDatabase = request["sqlDatabase"] ?? ""
         let sqlTask = request["sqlTask"] ?? ""
         let sqlIdle = request["sqlIdleMinutes"] ?? ""
@@ -53,7 +109,7 @@ func runDatabaseCredential() -> Never {
         let namespace = request["namespace"] ?? ""
         guard namespace.isEmpty || namespace.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { fail("invalid database namespace") }
         let service = (isWebsite ? "app.janus.confidential.cli.website.password.v1:" : isCLI ? "app.janus.confidential.cli.cliprovider.password.v1:" : "app.janus.confidential.cli.mysql.password.v1:") + (namespace.isEmpty ? "" : "development:" + namespace + ":") + account
-        let binding = isWebsite ? websiteOrigin + " · " + user : (isCLI ? environment + ":" + user : user + "@" + host.lowercased() + ":" + port)
+        let binding = isWebsite ? websiteOrigin + " · " + user : (isCLI ? "https://\(host) · \(iamNamespace) · \(environment) · \(user)" : user + "@" + host.lowercased() + ":" + port)
         let websiteTransportNotice = isWebsite && websiteOrigin.hasPrefix("http://") ? localized("\nHTTP: this website connection is not encrypted.", "\nHTTP：此网站连接未加密。") : ""
         let websiteNotice = isWebsite ? localized("\nBrowser: \(browser.isEmpty ? "Janus" : browser)\nAction: fill this website only. Website login is not yet verified.", "\n浏览器：\(browser.isEmpty ? "Janus" : browser)\n操作：仅填写此网站。尚未验证网站登录。") : ""
         phase = "keychain_open"
@@ -70,7 +126,10 @@ func runDatabaseCredential() -> Never {
         let candidateAccount = request["candidateAccountId"] ?? ""
         guard candidateAccount.isEmpty || (isWebsite && operation == "delete" && candidateAccount != account && candidateAccount.range(of: "^account:[a-f0-9]{32}$", options: .regularExpression) != nil) else { fail("invalid candidate credential") }
         phase = "item_lookup"
-        let saved = try item(keychain, service, binding)
+        // Only explicit deletion may look up a pre-host-binding item.
+        let legacyDelete = request["legacyIAMDelete"] == "1"
+        guard !legacyDelete || (isCLI && operation == "delete") else { fail("invalid legacy credential operation") }
+        let saved = try item(keychain, service, legacyDelete ? environment + ":" + user : binding)
         if operation == "delete" {
             phase = "authorization"
             guard authorize(localized("Delete the \(kind) credential for \(binding)", "删除 \(binding) 的 \(kind) 凭据"), parent: parent) else { exit(2) }
@@ -102,7 +161,7 @@ func runDatabaseCredential() -> Never {
             let dialog = NSAlert()
             dialog.icon = isWebsite ? NSImage(systemSymbolName: "globe", accessibilityDescription: "Website") : isCLI ? NSWorkspace.shared.icon(forFile: "/System/Applications/Utilities/Terminal.app") : NSImage(data: Data(base64Encoded: mysqlDialogIconData)!)
             dialog.messageText = localized("Janus Confidential CLI - Save confidentially", "Janus Confidential CLI - 安全保存")
-            let targetText = isCLI ? "\(kind)\n" + localized("Environment: \(environment) · Account: \(user)", "环境：\(environment) · 账号：\(user)") : "\(kind) · \(binding)"
+            let targetText = isCLI ? "\(kind) · https://\(host)\n" + localized("Environment: \(environment) · Account: \(user)", "环境：\(environment) · 账号：\(user)") : "\(kind) · \(binding)"
             dialog.informativeText = targetText + "\n\n" + (isCLI ? localized("The password is saved only in macOS Keychain. The account is registered after sign-in verification.", "密码仅保存在 macOS 钥匙串，登录验证成功后登记账户。") : localized("The password is saved only in macOS Keychain. The device is registered after connection verification.", "密码仅保存在 macOS 钥匙串，连接验证成功后登记设备。"))
             if isWebsite { dialog.informativeText = "\(websiteOrigin)\n\(user)\n\n" + localized("Save in macOS Keychain. Website login remains unverified; submit only on the approved website.", "保存到 macOS 钥匙串。网站登录尚未验证；请仅在批准的网站提交。") + websiteTransportNotice }
             dialog.informativeText += transportNotice

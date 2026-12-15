@@ -149,8 +149,16 @@ func completeShareFile(cmd *cobra.Command,args []string,prefix string)([]string,
     return out,cobra.ShellCompDirectiveNoFileComp
 }
 func completeSpawn(cmd *cobra.Command,args []string,prefix string)([]string,cobra.ShellCompDirective){
-    if len(args)==0{out:=[]string{};for _,kind:=range []string{"agent","mysql"}{if strings.HasPrefix(kind,prefix){out=append(out,kind)}};return out,cobra.ShellCompDirectiveNoFileComp}
-    if len(args)>0&&args[0]=="mysql"{if args[len(args)-1]=="--ca"{return nil,cobra.ShellCompDirectiveDefault};if strings.HasPrefix(prefix,"-"){return []string{"-p","--port","--database","--ca","--help"},cobra.ShellCompDirectiveNoFileComp}}
+    if len(args)==0{out:=[]string{};for _,kind:=range []string{"agent","mysql","sqlite"}{if strings.HasPrefix(kind,prefix){out=append(out,kind)}};return out,cobra.ShellCompDirectiveNoFileComp}
+    if len(args)>0&&args[0]=="sqlite"{
+        if args[len(args)-1]=="--mode"{return []string{"auto","live","snapshot"},cobra.ShellCompDirectiveNoFileComp}
+        return []string{"--app","--database","--mode","--readonly","--help"},cobra.ShellCompDirectiveNoFileComp
+    }
+    if len(args)>0&&args[0]=="mysql"{
+        if args[len(args)-1]=="--ca"{return nil,cobra.ShellCompDirectiveDefault}
+        if args[len(args)-1]=="--tls"{return []string{"auto","verify","disabled"},cobra.ShellCompDirectiveNoFileComp}
+        if strings.HasPrefix(prefix,"-"){return []string{"-p","--port","--database","--ca","--tls","--no-client","--help"},cobra.ShellCompDirectiveNoFileComp}
+    }
     if len(args)>0 && args[0]=="agent" {
         if args[len(args)-1]=="--share-mcp"{return completeShareFile(cmd,args,prefix)}
         if args[len(args)-1]=="--agent-transport"{return []string{"subsystem","stdio"},cobra.ShellCompDirectiveNoFileComp}

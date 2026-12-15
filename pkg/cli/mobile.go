@@ -15,6 +15,7 @@ import (
     "time"
 
     "github.com/leo1394/homebrew-janus/internal/mobile"
+    sqlite "github.com/leo1394/homebrew-janus/internal/mobilesqlite"
     "github.com/leo1394/homebrew-janus/internal/selector"
     "github.com/leo1394/homebrew-janus/internal/store"
     "github.com/leo1394/homebrew-janus/internal/terminal"
@@ -31,13 +32,29 @@ func mobileSummary(d mobile.Device)janus.Device{
     t:=d.Preferred();connected:=t.State=="available"||t.State=="unauthorized";ready:=t.State=="available";medium:=t.Medium;if medium=="unknown"{medium="—"}
     return janus.Device{ID:d.DisplayID(),Name:d.Name,Platform:d.Platform,Type:medium,Connected:&connected,Ready:&ready}
 }
+func mobileSummaries(rows []mobile.Device,targets []sqlite.Target)[]janus.Device{
+    result:=make([]janus.Device,0,len(rows)+len(targets))
+    phones:=make(map[string]janus.Device,len(rows))
+    for _,d:=range rows{
+        phone:=mobileSummary(d)
+        phones[phone.ID]=phone
+        result=append(result,phone)
+    }
+    for _,t:=range targets{
+        // Use the merged phone status, leaving both values unknown if absent.
+        phone:=phones[t.Mobile]
+        p:=t.Profile()
+        result=append(result,janus.Device{ID:displayID(p.ID),Name:p.Name,Platform:p.Platform,Type:p.Type,Connected:phone.Connected,Ready:phone.Ready})
+    }
+    return result
+}
 func mobileMatch(d mobile.Device,q string)bool{return d.DisplayID()==q||d.ID==q||strings.EqualFold(d.Name,q)}
 func chooseMobile(cmd *cobra.Command,rows []mobile.Device,q string,purpose string)(mobile.Device,error){
     var choices []mobile.Device;for _,d:=range rows{if q==""||mobileMatch(d,q){choices=append(choices,d)}}
     if len(choices)==0{return mobile.Device{},errors.New("no matching mobile devices; run janus devices --mobile or janus pair")}
     if q!=""&&len(choices)==1{return choices[0],nil}
     var candidates []selector.Candidate
-    for i,d:=range choices{t:=d.Preferred();c:=selector.Candidate{Name:d.Name,Path:strconv.Itoa(i),Detail:d.DisplayID()+" · "+d.Platform+" · "+t.Medium+" · "+t.State};if purpose=="connect"&&(d.Platform=="ios"||t.State!="available"){c.Disabled=true;if d.Platform=="ios"{c.Detail+=" · interactive connections not supported"}};candidates=append(candidates,c)}
+    for i,d:=range choices{t:=d.Preferred();c:=selector.Candidate{Name:d.Name,Path:strconv.Itoa(i),Detail:d.DisplayID()+" · "+d.Platform+" · "+t.Medium+" · "+t.State};if purpose=="sqlite"&&(!t.Verified||t.State!="available"){c.Disabled=true};if purpose=="connect"&&(d.Platform=="ios"||t.State!="available"){c.Disabled=true;if d.Platform=="ios"{c.Detail+=" · interactive connections not supported"}};candidates=append(candidates,c)}
     picked,ok,e:=selector.SelectOne(cmd.Context(),os.Stdin,cmd.ErrOrStderr(),selector.Prompt{Title:"Select mobile device"},candidates);if e!=nil{return mobile.Device{},fmt.Errorf("mobile device selection: %w; specify an unambiguous ID",e)};if !ok{return mobile.Device{},errors.New("device selection cancelled")}
     i,e:=strconv.Atoi(picked.Path);if e!=nil||i<0||i>=len(choices){return mobile.Device{},errors.New("invalid mobile selection")};return choices[i],nil
 }
@@ -64,7 +81,7 @@ func rememberMobile(cmd *cobra.Command,r *mobile.Runtime,d mobile.Device){
 }
 // Shared connect selection uses opaque candidate indexes, never display IDs as keys.
 func mobileConnectSelection(cmd *cobra.Command,s store.Store,r *mobile.Runtime,args []string,include bool,adapters []deviceConnectionAdapter)(bool,error){
-    saved,e:=s.List();if e!=nil{return true,e}
+    saved,e:=savedDevices(s);if e!=nil{return true,e}
     if !include&&len(args)==0{return false,nil}
     if !include&&len(args)>0{if _,e:=resolve(saved,args[0]);e==nil{return false,nil}}
     mobiles:=mobileDiscovery(cmd,r);type entry struct{saved *janus.Profile;mobile *mobile.Device};var entries []entry;var candidates []selector.Candidate
@@ -75,6 +92,7 @@ func mobileConnectSelection(cmd *cobra.Command,s store.Store,r *mobile.Runtime,a
     index:=0
     if q==""||len(entries)>1{picked,ok,e:=selector.SelectOne(cmd.Context(),os.Stdin,cmd.ErrOrStderr(),selector.Prompt{Title:"Select device"},candidates);if e!=nil{return true,fmt.Errorf("device selection: %w; specify an unambiguous ID",e)};if !ok{return true,errors.New("device selection cancelled")};index,e=strconv.Atoi(picked.Path);if e!=nil||index<0||index>=len(entries){return true,errors.New("invalid device selection")}}
     selected:=entries[index];if selected.mobile!=nil{return true,connectMobile(cmd,r,*selected.mobile)}
+    if selected.saved.IsSQLite(){return true,connectDevice(cmd,*selected.saved,adapters)}
     p,e:=s.Get(selected.saved.ID);if e!=nil{return true,e};return true,connectDevice(cmd,p,adapters)
 }
 func pairCommand(r *mobile.Runtime)*cobra.Command{

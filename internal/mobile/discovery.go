@@ -33,6 +33,7 @@ type Device struct {
     Platform string `json:"platform"`
     Transports []Transport `json:"transports"`
     Hosts []string `json:"-"`
+    System SystemInfo `json:"-"`
 }
 // DisplayID is a deterministic UUIDv5; protocol identifiers remain internal.
 func (d Device) DisplayID()string{
@@ -88,13 +89,14 @@ func(r *Runtime)android(ctx context.Context)([]Device,error){
         rows[i].ID=id;t.Verified=true
     }(i)};wg.Wait();return rows,nil
 }
-type coreHardware struct{UDID,Platform,Reality string}
+type coreHardware struct{UDID,Platform,Reality,MarketingName,ProductType string}
+type coreState struct{Name,OSVersionNumber,OSBuildUpdate string}
 type coreConnection struct{PairingState,TunnelState,State,TransportType string;PotentialHostnames []string}
 type coreInfo struct{
     Hardware coreHardware `json:"hardwareProperties"`
     Connection coreConnection `json:"connectionProperties"`
-    Device struct{Name string} `json:"deviceProperties"`
-    Properties struct{Hardware coreHardware;Connection coreConnection;State struct{Name string}}
+    Device coreState `json:"deviceProperties"`
+    Properties struct{Hardware coreHardware;Connection coreConnection;State coreState}
 }
 func ParseCore(data []byte)([]Device,error){return parseCore(data,false)}
 func parseCore(data []byte,includePaired bool)([]Device,error){
@@ -110,7 +112,11 @@ func parseCore(data []byte,includePaired bool)([]Device,error){
         medium:="unknown";switch strings.ToLower(c.TransportType){case "wired","usb":medium="usb";case "localnetwork","network","wireless","wifi":medium="wireless"}
         state:="unavailable";if c.PairingState=="paired"&&connected{state="available"};if n==""{n=h.UDID}
         hosts:=[]string{};for _,host:=range c.PotentialHostnames{host=strings.TrimSuffix(host,".");if validID(host)&&strings.HasSuffix(host,".local")&&len(hosts)<3{hosts=append(hosts,host)}}
-        rows=append(rows,Device{ID:h.UDID,Name:Safe(n),Platform:"ios",Transports:[]Transport{{h.UDID,medium,state,true}},Hosts:hosts});if len(rows)>128{return nil,errors.New("too many iOS devices")}
+        version,build:=v.Device.OSVersionNumber,v.Device.OSBuildUpdate
+        if version==""{version=v.Properties.State.OSVersionNumber}
+        if build==""{build=v.Properties.State.OSBuildUpdate}
+        system:=SystemInfo{OSVersion:version,BuildNumber:build,Make:"Apple",Model:h.MarketingName,ProductType:h.ProductType}
+        rows=append(rows,Device{ID:h.UDID,Name:Safe(n),Platform:"ios",Transports:[]Transport{{h.UDID,medium,state,true}},Hosts:hosts,System:system.Clean()});if len(rows)>128{return nil,errors.New("too many iOS devices")}
     };return rows,nil
 }
 func(r *Runtime)CoreJSON(ctx context.Context,args ...string)([]byte,error){
@@ -121,7 +127,7 @@ func(r *Runtime)CoreJSON(ctx context.Context,args ...string)([]byte,error){
 func Merge(rows []Device)[]Device{
     result:=[]Device{};index:=map[string]int{}
     for _,d:=range rows{if len(d.Transports)==0{continue};key:=d.Key();if !d.Transports[0].Verified{key+="\x00"+d.Transports[0].Target}
-        if i,ok:=index[key];ok{for _,t:=range d.Transports{duplicate:=false;for _,old:=range result[i].Transports{if t==old{duplicate=true}};if !duplicate{result[i].Transports=append(result[i].Transports,t)}}}else{index[key]=len(result);result=append(result,d)}}
+        if i,ok:=index[key];ok{result[i].System=result[i].System.WithCache(d.System);for _,t:=range d.Transports{duplicate:=false;for _,old:=range result[i].Transports{if t==old{duplicate=true}};if !duplicate{result[i].Transports=append(result[i].Transports,t)}}}else{index[key]=len(result);result=append(result,d)}}
     sort.SliceStable(result,func(i,j int)bool{if result[i].Platform!=result[j].Platform{return result[i].Platform<result[j].Platform};return result[i].ID<result[j].ID});return result
 }
 func(r *Runtime)Discover(ctx context.Context)([]Device,[]string){

@@ -27,6 +27,7 @@ type Profile struct {
     AccountID string `json:"accountId,omitempty"`
     Database string `json:"database,omitempty"`
     DatabaseTLS string `json:"databaseTLS,omitempty"`
+    DatabaseTLSPin string `json:"databaseTLSPin,omitempty"`
     DatabaseCA string `json:"databaseCA,omitempty"`
     Platform string `json:"platform,omitempty"`
     Type string `json:"type,omitempty"`
@@ -64,6 +65,7 @@ func (p Profile) DeviceType() string { if p.Platform=="ai"&&p.Type=="agent"{retu
 // AgentMFATarget is display context only; remote identity is verified after MFA.
 type AgentMFATarget struct { Target string; Type string; InstanceName string }
 
+func (p Profile) IsSQLite() bool { return p.Platform=="database" && p.Type=="sqlite" }
 func (p Profile) IsMySQL() bool { return p.Platform=="database" && p.Type=="mysql" }
 
 // PlatformOrder is shared by device lists, selectors and completion candidates.
