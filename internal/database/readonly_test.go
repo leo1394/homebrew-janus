@@ -38,7 +38,7 @@ func(r *readRows)Close()error{return nil}
 func(r *readRows)Next(dest []driver.Value)error{if r.index==len(r.values){return io.EOF};dest[0]=r.values[r.index];r.index++;return nil}
 func(c *readConn)QueryContext(ctx context.Context,q string,args []driver.NamedValue)(driver.Rows,error){
     c.f.queries=append(c.f.queries,q)
-    if q=="SHOW GRANTS FOR CURRENT_USER"{return &readRows{values:c.f.grants},nil}
+    if q=="SHOW GRANTS FOR CURRENT_USER"||q=="SHOW GRANTS"{return &readRows{values:c.f.grants},nil}
     if strings.HasPrefix(q,"SELECT TABLE_TYPE"){c.f.metadataArgs=args;return &readRows{values:[]string{c.f.kind}},nil}
     if c.f.entered!=nil{close(c.f.entered);<-ctx.Done();close(c.f.stopped);return nil,ctx.Err()}
     c.f.args=args;if c.f.failure{return nil,errors.New("private server diagnostic")};values:=[]string{};for i:=0;i<c.f.rowCount;i++{values=append(values,"fixture")};return &readRows{values:values},nil

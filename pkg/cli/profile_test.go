@@ -41,3 +41,29 @@ func TestMySQLProfileFreshRequiresEveryDirectory(t *testing.T){
     if err:=deviceprofile.Merge(s,p,map[string]deviceprofile.Section{"database:6c6f6773":deviceprofile.Failure("fixture","failed")});err!=nil{t.Fatal(err)}
     if mysqlProfileFresh(s,p){t.Fatal("failed directory skipped refresh")}
 }
+
+func TestMySQLAccessOfflineProfile(t *testing.T){
+    s:=store.Store{Root:filepath.Join(t.TempDir(),"base")}
+    p,a,_,err:=s.PrepareMySQL("fixture","db.example.test",3306,"","");if err!=nil{t.Fatal(err)}
+    p,err=s.RegisterMySQL(p,a);if err!=nil{t.Fatal(err)}
+    legacy:=deviceprofile.Observation("fixture","ok",map[string]any{"databases":map[string]any{"rows":[][]string{}}},time.Hour)
+    if err:=deviceprofile.Merge(s,p,map[string]deviceprofile.Section{"overview":legacy});err!=nil{t.Fatal(err)}
+    out,err:=execute(t,s,"profile",p.ID)
+    if err!=nil||!strings.Contains(out,"UNKNOWN")||mysqlProfileFresh(s,p){t.Fatal("old profile needs refresh",out,err)}
+    overview:=deviceprofile.Observation("fixture","ok",map[string]any{
+        "access":map[string]any{"mode":"read-write","operations":[]string{"SELECT","INSERT"},"limited":true,"serverReadOnly":"on"},
+        "databases":map[string]any{"rows":[][]string{{"app"}}},
+    },time.Hour)
+    dir:=deviceprofile.Observation("fixture","ok",map[string]any{"access":map[string]any{"mode":"read-only","serverReadOnly":"off"}},time.Hour)
+    if err:=deviceprofile.Merge(s,p,map[string]deviceprofile.Section{"overview":overview,"database:617070":dir});err!=nil{t.Fatal(err)}
+    out,err=execute(t,s,"profile",p.ID,"--show-all")
+    if err!=nil||!strings.Contains(out,"READ-WRITE (limited scope) [SELECT, INSERT]")||!strings.Contains(out,"Server read-only: ON")||!strings.Contains(out,"READ-ONLY")||!mysqlProfileFresh(s,p){t.Fatal(out,err)}
+    out,err=execute(t,s,"profile",p.ID,"--database","app","--json")
+    if err!=nil||!strings.Contains(out,`"mode":"read-only"`)||strings.Contains(out,"read-write"){t.Fatal(out,err)}
+}
+
+func TestMySQLProfileSectionAndSchemaLabels(t *testing.T){
+    if got:=mysqlSectionLabel("table:617070:6f7264657273");got!="table: app.orders"{t.Fatal(got)}
+    summary:=mysqlAccessSummary([]byte(`{"access":{"mode":"read-only","operations":["SELECT"],"schemaOperations":["ALTER"],"serverReadOnly":"super"}}`))
+    if summary!="MySQL data access: READ-ONLY [SELECT]\nSchema grants: ALTER\nServer read-only: ON (super_read_only)"{t.Fatal(summary)}
+}

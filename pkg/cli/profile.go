@@ -2,6 +2,7 @@ package cli
 
 import (
     "context"
+    "encoding/hex"
     "encoding/json"
     "errors"
     "fmt"
@@ -22,7 +23,7 @@ import (
 type sshProfileCollector interface{CollectProfile(context.Context,janus.Profile)error}
 func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db database.Runtime,m *mobile.Runtime,complete func(*cobra.Command,[]string,string)([]string,cobra.ShellCompDirective)){
     var refresh,asJSON,showAll,onlyMobile bool;var databaseName,table string
-    command:=&cobra.Command{Use:"profile [ID|NAME]",Short:"View a cached device profile or explicitly refresh it.",Long:"Show locally cached SSH system information, agent capabilities, Android and iOS details, mobile SQLite schema or MySQL metadata. iOS profiles include the native UDID. Use --mobile to select only phones and their SQLite databases. Reading does not connect or request credentials. --refresh uses the normal connection approval when required. MySQL table details are collected only when explicitly selected; no business rows are read.",Args:cobra.MaximumNArgs(1),Example:"  janus profile\n  janus profile --mobile\n  janus profile MOBILE_ID --json\n  janus profile server-name --refresh\n  janus profile database-name --database app --table orders --refresh\n  janus profile database-name --show-all --refresh\n  janus profile server-name --json",RunE:func(cmd *cobra.Command,args []string)error{
+    command:=&cobra.Command{Use:"profile [ID|NAME]",Short:"View a cached device profile or explicitly refresh it.",Long:"Show locally cached SSH system information, agent capabilities, Android and iOS details, mobile SQLite schema or MySQL metadata. iOS profiles include the native UDID. Use --mobile to select only phones and their SQLite databases. Reading does not connect or request credentials. --refresh uses the normal connection approval when required. MySQL profiles show account grants and server read-only settings separately. Table details are collected on request without reading business rows.",Args:cobra.MaximumNArgs(1),Example:"  janus profile\n  janus profile --mobile\n  janus profile MOBILE_ID --json\n  janus profile server-name --refresh\n  janus profile database-name --database app --table orders --refresh\n  janus profile database-name --show-all --refresh\n  janus profile server-name --json",RunE:func(cmd *cobra.Command,args []string)error{
         if showAll&&(databaseName!=""||table!=""){return errors.New("--show-all cannot be combined with --database or --table")}
         if table!=""&&databaseName==""{return errors.New("--table requires --database")}
         if len(databaseName)>64||len(table)>64{return errors.New("database and table names must be at most 64 bytes")}
@@ -56,8 +57,23 @@ func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db 
         if showAll{snapshot,err=allDatabaseProfiles(snapshot);if err!=nil{return err}}
         if asJSON{return json.NewEncoder(cmd.OutOrStdout()).Encode(snapshot)}
         fmt.Fprintf(cmd.OutOrStdout(),"%s (%s/%s)\nCached observations only; not an access grant.\n",deviceprofile.SafeText(snapshot.Name),snapshot.Platform,snapshot.Type)
-        keys:=[]string{};for key:=range snapshot.Sections{keys=append(keys,key)};sort.Strings(keys)
-        for _,key:=range keys{section:=snapshot.Sections[key];freshness:="fresh";if section.Status=="failed"||time.Now().After(section.ExpiresAt){freshness="stale"};fmt.Fprintf(cmd.OutOrStdout(),"\n%s — %s, %s\nSource: %s\nObserved: %s\n",deviceprofile.SafeText(key),section.Status,freshness,section.Source,section.ObservedAt.Format(time.RFC3339));if section.Error!=""{fmt.Fprintln(cmd.OutOrStdout(),deviceprofile.SafeText(section.Error))};if len(section.Data)>0{var value any;if json.Unmarshal(section.Data,&value)==nil{data,err:=json.MarshalIndent(value,"","  ");if err!=nil{return err};for _,line:=range strings.Split(string(data),"\n"){if _,err:=fmt.Fprintln(cmd.OutOrStdout(),deviceprofile.SafeText(line));err!=nil{return err}}}}}
+        keys:=[]string{};for key:=range snapshot.Sections{if !p.IsMySQL()||key!="overview"{keys=append(keys,key)}};sort.Strings(keys)
+        if _,ok:=snapshot.Sections["overview"];p.IsMySQL()&&ok{keys=append([]string{"overview"},keys...)}
+        for _,key:=range keys{
+            section:=snapshot.Sections[key];freshness:="fresh";if section.Status=="failed"||time.Now().After(section.ExpiresAt){freshness="stale"}
+            label:=key
+            if p.IsMySQL()&&!showAll{label=mysqlSectionLabel(key)}
+            fmt.Fprintf(cmd.OutOrStdout(),"\n%s — %s, %s\nSource: %s\nObserved: %s\n",deviceprofile.SafeText(label),section.Status,freshness,section.Source,section.ObservedAt.Format(time.RFC3339))
+            if section.Error!=""{fmt.Fprintln(cmd.OutOrStdout(),deviceprofile.SafeText(section.Error))}
+            var value any
+            if len(section.Data)==0||json.Unmarshal(section.Data,&value)!=nil{continue}
+            if p.IsMySQL(){
+                fmt.Fprintln(cmd.OutOrStdout(),mysqlAccessSummary(section.Data))
+                if fields,ok:=value.(map[string]any);ok{delete(fields,"access")}
+            }
+            data,err:=json.MarshalIndent(value,"","  ");if err!=nil{return err}
+            for _,line:=range strings.Split(string(data),"\n"){if _,err:=fmt.Fprintln(cmd.OutOrStdout(),deviceprofile.SafeText(line));err!=nil{return err}}
+        }
         return nil
     }}
     command.ValidArgsFunction=complete
@@ -87,10 +103,34 @@ func refreshAgentProfile(ctx context.Context,s store.Store,r janus.SSHRuntime,p 
     return p,deviceprofile.Agent(s,p,info,client.Capabilities().Terminal)
 }
 
+func mysqlSectionLabel(key string)string{
+    parts:=strings.Split(key,":")
+    if !(len(parts)==2&&parts[0]=="database"||len(parts)==3&&parts[0]=="table"){return key}
+    for i:=1;i<len(parts);i++{
+        name,err:=hex.DecodeString(parts[i]);if err!=nil{return key}
+        parts[i]=string(name)
+    }
+    return parts[0]+": "+strings.Join(parts[1:],".")
+}
+
+func mysqlAccessSummary(data json.RawMessage)string{
+    var observation struct{Access database.Access}
+    if json.Unmarshal(data,&observation)!=nil||observation.Access.Mode==""{return "MySQL data access: UNKNOWN (run janus profile ID --refresh)"}
+    a:=observation.Access
+    summary:="MySQL data access: "+strings.ToUpper(a.Mode)
+    if a.Limited{summary+=" (limited scope)"}
+    if len(a.Operations)>0{summary+=" ["+strings.Join(a.Operations,", ")+"]"}
+    server:=strings.ToUpper(a.ServerReadOnly)
+    if a.ServerReadOnly=="super"{server="ON (super_read_only)"}
+    lines:=[]string{deviceprofile.SafeText(summary)}
+    if len(a.SchemaOperations)>0{lines=append(lines,"Schema grants: "+deviceprofile.SafeText(strings.Join(a.SchemaOperations,", ")))}
+    return strings.Join(lines,"\n")+"\nServer read-only: "+deviceprofile.SafeText(server)
+}
+
 func visibleDatabases(snapshot deviceprofile.Snapshot)([]string,error){
     section,ok:=snapshot.Sections["overview"];if !ok{return nil,errors.New("database list not cached; repeat with --refresh")}
-    var data map[string]database.Result;if json.Unmarshal(section.Data,&data)!=nil{return nil,errors.New("invalid cached database list")}
-    result,ok:=data["databases"];if !ok{return nil,errors.New("database list not cached; repeat with --refresh")}
+    var data struct{Databases *database.Result};if json.Unmarshal(section.Data,&data)!=nil{return nil,errors.New("invalid cached database list")}
+    result:=data.Databases;if result==nil{return nil,errors.New("database list not cached; repeat with --refresh")}
     names:=[]string{};seen:=map[string]bool{}
     for _,row:=range result.Rows{if len(row)!=1||row[0]==nil||*row[0]==""||len(*row[0])>64{return nil,errors.New("invalid cached database name")};name:=*row[0];if !seen[name]{names=append(names,name);seen[name]=true}}
     sort.Strings(names);return names,nil
@@ -112,6 +152,11 @@ func refreshAllDatabases(ctx context.Context,s store.Store,r database.Runtime,p 
 func mysqlProfileFresh(s store.Store,p janus.Profile)bool{
     snapshot,err:=deviceprofile.Read(s,p);if err!=nil{return false}
     fresh:=func(key string)bool{section,ok:=snapshot.Sections[key];return ok&&section.Status=="ok"&&time.Now().Before(section.ExpiresAt)}
-    if !fresh("overview"){return false};names,err:=visibleDatabases(snapshot);if err!=nil{return false}
+    if !fresh("overview"){return false}
+    if p.IsMySQL(){
+        var overview struct{Access database.Access}
+        if json.Unmarshal(snapshot.Sections["overview"].Data,&overview)!=nil||overview.Access.Mode==""{return false}
+    }
+    names,err:=visibleDatabases(snapshot);if err!=nil{return false}
     for _,name:=range names{if !fresh(database.ProfileKey(name,"")){return false}};return true
 }

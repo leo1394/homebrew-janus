@@ -3,6 +3,29 @@ import Foundation
 import Security
 import Darwin
 
+// Display only. Keychain lookup and storage always use the original binding.
+private func mysqlDeviceName(_ request: [String: String]) -> String? {
+    guard request["provider"] == "mysql", let name = request["deviceName"],
+          !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 800,
+          name.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil else { return nil }
+    return name
+}
+
+// macOS supplies the application name and the authentication instructions.
+private func mysqlApprovalReason(_ binding: String, _ deviceName: String?, database: String, access: String, idle: String) -> String {
+    let target = deviceName.map { localized("MySQL device “\($0)”", "MySQL 设备“\($0)”") } ?? "MySQL (\(binding))"
+    if access == "write" {
+        return localized("allow the local Agent to modify \(target)\nINSERT, UPDATE, DELETE and ALTER TABLE in “\(database)” only. Expires after \(idle) idle minutes",
+                         "授权本机 Agent 修改 \(target)\n仅限“\(database)”库的数据增删改和表结构变更，闲置 \(idle) 分钟后过期")
+    }
+    if !database.isEmpty && database != "*" {
+        return localized("allow the local Agent to read from \(target)\nRead-only access to “\(database)”. Expires after \(idle) idle minutes",
+                         "授权本机 Agent 读取 \(target)\n仅可读取“\(database)”库，闲置 \(idle) 分钟后过期")
+    }
+    return localized("connect to \(target)\nBy default, the local Agent can read all databases and tables accessible to this MySQL account",
+                     "连接 \(target)\n当前连接默认允许本机 Agent 读取该 MySQL 账户可访问的所有库表")
+}
+
 private func confirmMySQLTransport(_ request: [String: String], _ binding: String, _ parent: pid_t, _ team: String) throws -> Never {
     let fingerprint = request["fingerprint"] ?? ""
     let previous = request["previousFingerprint"] ?? ""
@@ -17,7 +40,8 @@ private func confirmMySQLTransport(_ request: [String: String], _ binding: Strin
     let plain = fingerprint.isEmpty
     dialog.messageText = plain ? localized("MySQL encryption unavailable", "MySQL 连接无法加密") :
         (previous.isEmpty ? localized("Cannot verify MySQL server identity", "无法验证 MySQL 服务器身份") : localized("MySQL server certificate changed", "MySQL 服务器证书已更换"))
-    var details = binding + "\n\n"
+    // Trust changes still require the actual server address.
+    var details = (mysqlDeviceName(request).map { $0 + "\n" } ?? "") + binding + "\n\n"
     if plain {
         details += localized("The server did not advertise TLS. An unencrypted connection can expose credentials and data. Cancel unless you have verified the network and server.", "服务器未声明支持 TLS。未加密连接可能暴露凭据和数据。请先确认网络和服务器可信，否则请取消。")
     } else {
@@ -58,7 +82,7 @@ func runDatabaseCredential() -> Never {
         let data = FileHandle.standardInput.readData(ofLength: 8193)
         guard data.count <= 8192,
               let request = try JSONSerialization.jsonObject(with: data) as? [String: String],
-              Set(request.keys).isSubset(of: ["accountId", "host", "user", "port", "operation", "namespace", "tlsMode", "provider", "environment", "iamNamespace", "legacyIAMDelete", "websiteOrigin", "browser", "candidateAccountId", "sqlDatabase", "sqlTask", "sqlIdleMinutes", "sqlAccess", "fingerprint", "previousFingerprint"]),
+              Set(request.keys).isSubset(of: ["accountId", "host", "user", "port", "operation", "namespace", "tlsMode", "provider", "environment", "iamNamespace", "legacyIAMDelete", "websiteOrigin", "browser", "candidateAccountId", "sqlDatabase", "sqlTask", "sqlIdleMinutes", "sqlAccess", "fingerprint", "previousFingerprint", "deviceName"]),
               let account = request["accountId"], account.range(of: "^account:[a-f0-9]{32}$", options: .regularExpression) != nil,
               let host = request["host"], host.range(of: "^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$", options: .regularExpression) != nil,
               let user = request["user"], !user.isEmpty, user.utf8.count <= 254, user.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }),
@@ -103,13 +127,11 @@ func runDatabaseCredential() -> Never {
         if !sqlDatabase.isEmpty {
             guard provider == "mysql", operation == "read", (sqlDatabase == "*" && (sqlAccess == "" || sqlAccess == "read") || sqlDatabase.range(of: "^[A-Za-z_][A-Za-z0-9_]{0,63}$", options: .regularExpression) != nil), sqlTask.utf8.count <= 512, sqlTask.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }), let minutes = Int(sqlIdle), (5...60).contains(minutes) else { fail("invalid SQL authorization scope") }
         } else if !sqlTask.isEmpty || !sqlIdle.isEmpty || !sqlAccess.isEmpty { fail("missing SQL authorization scope") }
-        let sqlDatabaseLabel = sqlDatabase == "*" ? localized("All databases and tables accessible to this account", "此账户可访问的所有数据库和表") : sqlDatabase
-        let sqlAction = sqlAccess == "write" ? localized("WRITE/CHANGE authorization: INSERT, UPDATE, DELETE and ALTER TABLE in the database below. Schema changes may implicitly commit and cannot be reliably rolled back. No automatic retries.", "写入/更改授权：允许对下列数据库执行 INSERT、UPDATE、DELETE 和 ALTER TABLE。结构变更可能隐式提交，无法保证回滚，不会自动重试。") : localized("Read-only SQL and metadata.", "只读 SQL 和元数据。")
-        let sqlNotice = sqlDatabase.isEmpty ? (provider == "mysql" && ["read", "enroll"].contains(operation) ? localized("\nThis connected session provides local Agent read-only access to all databases and tables allowed by the MySQL account. Writes and schema changes require database-scoped authorization.", "\n当前连接默认允许本机 Agent 读取该 MySQL 账户可访问的所有库表。写入和结构变更需要按库授权。") : "") : localized("\nAgent authorization: \(sqlAction)\nDatabase scope: \(sqlDatabaseLabel)\nTask: \(sqlTask)\nIdle expiry: \(sqlIdle) minutes. Query results are returned to the requesting Agent. Revoke with Janus session controls.", "\nAgent 授权：\(sqlAction)\n数据库范围：\(sqlDatabaseLabel)\n任务：\(sqlTask)\n闲置 \(sqlIdle) 分钟后过期。查询结果将返回请求的 Agent，可通过 Janus 会话管理撤销。")
         let namespace = request["namespace"] ?? ""
         guard namespace.isEmpty || namespace.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { fail("invalid database namespace") }
         let service = (isWebsite ? "app.janus.confidential.cli.website.password.v1:" : isCLI ? "app.janus.confidential.cli.cliprovider.password.v1:" : "app.janus.confidential.cli.mysql.password.v1:") + (namespace.isEmpty ? "" : "development:" + namespace + ":") + account
         let binding = isWebsite ? websiteOrigin + " · " + user : (isCLI ? "https://\(host) · \(iamNamespace) · \(environment) · \(user)" : user + "@" + host.lowercased() + ":" + port)
+        let deviceName = mysqlDeviceName(request)
         let websiteTransportNotice = isWebsite && websiteOrigin.hasPrefix("http://") ? localized("\nHTTP: this website connection is not encrypted.", "\nHTTP：此网站连接未加密。") : ""
         let websiteNotice = isWebsite ? localized("\nBrowser: \(browser.isEmpty ? "Janus" : browser)\nAction: fill this website only. Website login is not yet verified.", "\n浏览器：\(browser.isEmpty ? "Janus" : browser)\n操作：仅填写此网站。尚未验证网站登录。") : ""
         phase = "keychain_open"
@@ -150,7 +172,10 @@ func runDatabaseCredential() -> Never {
             var access: SecAccess?
             try checked(SecKeychainItemCopyAccess(saved, &access))
             guard let access, policyIsProtected(access), try partitionIsCurrent(access, "teamid:" + team) else { fail("database credential access policy mismatch; explicit recovery required") }
-            secret = try authorizedSecret(authorize: { authorize(localized("Connect to \(kind) as \(binding)", "以 \(binding) 连接 \(kind)") + transportNotice + websiteNotice + websiteTransportNotice + sqlNotice, parent: parent) }, read: {
+            let reason = provider == "mysql"
+                ? mysqlApprovalReason(binding, deviceName, database: sqlDatabase, access: sqlAccess, idle: sqlIdle)
+                : localized("Connect to \(kind) as \(binding)", "以 \(binding) 连接 \(kind)") + transportNotice + websiteNotice + websiteTransportNotice
+            secret = try authorizedSecret(authorize: { authorize(reason, parent: parent) }, read: {
                 phase = "caller_validation"
                 _ = try checkedMigrationParent(parent, team, expectedIdentifier: "com.janus.ai.confidential.cli")
                 phase = "item_read"
@@ -161,7 +186,7 @@ func runDatabaseCredential() -> Never {
             let dialog = NSAlert()
             dialog.icon = isWebsite ? NSImage(systemSymbolName: "globe", accessibilityDescription: "Website") : isCLI ? NSWorkspace.shared.icon(forFile: "/System/Applications/Utilities/Terminal.app") : NSImage(data: Data(base64Encoded: mysqlDialogIconData)!)
             dialog.messageText = localized("Janus Confidential CLI - Save confidentially", "Janus Confidential CLI - 安全保存")
-            let targetText = isCLI ? "\(kind) · https://\(host)\n" + localized("Environment: \(environment) · Account: \(user)", "环境：\(environment) · 账号：\(user)") : "\(kind) · \(binding)"
+            let targetText = isCLI ? "\(kind) · https://\(host)\n" + localized("Environment: \(environment) · Account: \(user)", "环境：\(environment) · 账号：\(user)") : "\(kind) · \(deviceName ?? binding)"
             dialog.informativeText = targetText + "\n\n" + (isCLI ? localized("The password is saved only in macOS Keychain. The account is registered after sign-in verification.", "密码仅保存在 macOS 钥匙串，登录验证成功后登记账户。") : localized("The password is saved only in macOS Keychain. The device is registered after connection verification.", "密码仅保存在 macOS 钥匙串，连接验证成功后登记设备。"))
             if isWebsite { dialog.informativeText = "\(websiteOrigin)\n\(user)\n\n" + localized("Save in macOS Keychain. Website login remains unverified; submit only on the approved website.", "保存到 macOS 钥匙串。网站登录尚未验证；请仅在批准的网站提交。") + websiteTransportNotice }
             dialog.informativeText += transportNotice

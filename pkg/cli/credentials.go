@@ -72,11 +72,12 @@ func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cob
                 return selector.SelectOne(cmd.Context(),os.Stdin,cmd.ErrOrStderr(),selector.Prompt{Title:title,EmptySelectionNotice:"Select one target before confirming."},candidates)
             });if err!=nil{return err};args=[]string{target}
         }
+        var selectedDevice string
         a,err:=s.Account(args[0])
         if err!=nil{
             if edit{return fmt.Errorf("--edit requires an account ID or name, not a device; run janus credential to list accounts: %w",err)}
             rows,listErr:=s.List();if listErr!=nil{return listErr};p,resolveErr:=resolve(rows,args[0]);if resolveErr!=nil{return err}
-            if p.IsMySQL(){a,err=s.Account(p.AccountID);if err!=nil{return err}}else{
+            if p.IsMySQL(){selectedDevice=p.ID;a,err=s.Account(p.AccountID);if err!=nil{return err}}else{
                 if !rotate{return errors.New("SSH devices support --rotate; use remove for SSH device removal")}
                 recovery,ok:=r.(interface{RecoverCredential(context.Context,janus.Profile)error});if !ok{return errors.New("runtime does not support credential rotation")}
                 if err:=recovery.RecoverCredential(cmd.Context(),p);err!=nil{return err}
@@ -102,9 +103,8 @@ func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cob
             if err:=s.ReplaceAccount(a,replacement);err!=nil{return err};fmt.Fprintln(cmd.OutOrStdout(),"CLI provider credential verified and replaced; old item retained.");return nil
         }
         rows,err:=s.List();if err!=nil{return err}
-        target:=database.Target{Host:a.Host,Port:a.Port,User:a.User}
-        for _,p:=range rows{if p.AccountID==a.ID{target=database.ProfileTarget(p);break}}
-        secret,err:=database.Password(cmd.Context(),replacement,db.Namespace,true,target.ApprovalMode());if err!=nil{return err}
+        target,saved:=mysqlCredentialTarget(rows,a,selectedDevice)
+        secret,err:=database.MySQLPassword(cmd.Context(),replacement,db.Namespace,true,saved,target.ApprovalMode());if err!=nil{return err}
         connection,err:=database.Open(cmd.Context(),target,secret);for i:=range secret{secret[i]=0}
         if err!=nil{return errors.New("replacement credential verification failed; original selection retained; staged Keychain item retained")};connection.Close()
         if err:=s.ReplaceAccount(a,replacement);err!=nil{return err}
@@ -128,6 +128,18 @@ func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cob
     command.MarkFlagsMutuallyExclusive("rotate","edit","remove","connect","json")
     command.ValidArgsFunction=func(cmd *cobra.Command,args []string,toComplete string)([]string,cobra.ShellCompDirective){out:=[]string{};if len(args)>0{return out,cobra.ShellCompDirectiveNoFileComp};accounts,_:=s.Accounts();for _,a:=range accounts{if strings.HasPrefix(a.Name,toComplete){out=append(out,a.Name)}};if edit{return out,cobra.ShellCompDirectiveNoFileComp};rows,_:=s.List();for _,p:=range rows{if strings.HasPrefix(p.Name,toComplete){out=append(out,p.Name)}};return out,cobra.ShellCompDirectiveNoFileComp}
     return command
+}
+func mysqlCredentialTarget(rows []janus.Profile,a store.Account,selected string)(database.Target,janus.Profile){
+    target:=database.Target{Host:a.Host,Port:a.Port,User:a.User}
+    var saved janus.Profile
+    for _,p:=range rows{
+        if !p.IsMySQL()||p.AccountID!=a.ID||selected!=""&&p.ID!=selected{continue}
+        // Account-only rotation may cover multiple devices. Keep the original
+        // verification target, but do not present one name for the whole account.
+        if saved.ID!=""{return target,janus.Profile{}}
+        target=database.ProfileTarget(p);saved=p
+    }
+    return target,saved
 }
 // Keep picker eligibility specific to the operation; store methods recheck
 // references and account revisions when performing the mutation.

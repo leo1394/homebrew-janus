@@ -41,7 +41,12 @@ indicate an open database session or permission to read the app's database.
 .B profile [ID|NAME] [--mobile] [--json] [--refresh] [--database NAME] [--table NAME]
 Read cached device observations without connecting. Refresh uses an authorized
 connection and native approval when required. MySQL database/table selection
-collects structure only, never business rows. Failed refresh retains old data.
+collects metadata only, never business rows. Failed refresh retains old data.
+MySQL data access summarizes SELECT, INSERT, UPDATE and DELETE grants for the
+account, selected database or table. Limited scope means grants may vary by
+object. Schema grants and server read-only settings are shown separately.
+An unknown result does not imply read-only access. Agent writes still require
+separate approval.
 Use --mobile to limit selection to Android, iOS and SQLite. Phone profiles use
 local history and accept the Janus ID, unique name, iOS UDID or Android serial.
 iOS profiles include the native UDID. SQLite profiles identify their parent

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.janus.ai.confidential.cli.keychain</string>
+    <key>CFBundleExecutable</key>
+    <string>janus-keychain</string>
+    <key>CFBundleName</key>
+    <string>Janus Confidential CLI</string>
+    <key>CFBundleDisplayName</key>
+    <string>Janus Confidential CLI</string>
+</dict>
+</plist>

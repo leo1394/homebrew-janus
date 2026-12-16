@@ -200,6 +200,10 @@ janus credential --connect ACCOUNT_ID
 MySQL 字段与索引详情按需使用 `--database NAME [--table NAME] --refresh` 获取，不读取业务行或凭据。
 Agent 未返回的模型信息保持未知。
 
+MySQL 画像按账户、库或表汇总 `SELECT`、`INSERT`、`UPDATE`、`DELETE` 授权。`MySQL data access` 显示 `READ-ONLY`（只读）、`READ-WRITE`（读写）、`WRITE-ONLY`（仅写）、`NONE`（未发现上述授权）或 `UNKNOWN`（无法判定）。`limited scope` 表示权限仅覆盖部分对象，具体以列出的操作和对应库表为准。结构变更权限与服务器只读状态单独显示，Agent 写入仍需按库授权。
+
+`janus profile DEVICE_ID --refresh` 刷新账户总览。加 `--database app --table orders` 可单独刷新某张表。`--json` 在各节的 `data.access` 提供摘要。Janus 不试写数据，也不保存原始授权语句。
+
 ## 开发
 
 源码构建需要 Go 1.22+（或当前 macOS 要求的更新版本）与带 Swift 的 Xcode Command Line Tools。

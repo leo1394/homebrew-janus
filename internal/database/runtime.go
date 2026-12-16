@@ -89,7 +89,8 @@ func(r Runtime)RunOwner(ctx context.Context,start Startup)error{
     if !p.IsMySQL()||store.Validate(p)!=nil||filepath.Dir(start.Socket)!=r.directory()||!strings.HasSuffix(start.Socket,".sock"){return errors.New("invalid database startup")}
     if start.Account.ID!=p.AccountID||start.Account.Host!=p.Host||start.Account.Port!=p.Port||start.Account.User!=p.User{return errors.New("database account binding mismatch")}
     if !start.Enroll{account,err:=r.Store.Account(start.Account.ID);if err!=nil||account!=start.Account{return errors.New("database account changed")}}
-    if !start.Pending{saved,err:=r.Store.Get(p.ID);if err!=nil||saved!=p{return errors.New("database target changed")}}
+    var saved janus.Profile
+    if !start.Pending{current,err:=r.Store.Get(p.ID);if err!=nil||current!=p{return errors.New("database target changed")};saved=current}
     if start.Pending&&p.DatabaseTLSPin!=""{return errors.New("new device cannot supply a saved certificate")}
     if start.UpgradeTLS{
         if start.Pending||p.DatabaseTLS!="disabled"{return errors.New("invalid transport upgrade")}
@@ -97,8 +98,8 @@ func(r Runtime)RunOwner(ctx context.Context,start Startup)error{
     }
     target:=ProfileTarget(p)
     if err:=ValidateTarget(target);err!=nil{return err}
-    secret,err:=Password(ctx,start.Account,r.Namespace,start.Enroll,target.ApprovalMode());if err!=nil{return err}
-    db,p,err:=openInteractive(ctx,p,secret,func(ctx context.Context,t Target,fingerprint string)trustDecision{return confirmTransport(ctx,start.Account,t,fingerprint)})
+    secret,err:=MySQLPassword(ctx,start.Account,r.Namespace,start.Enroll,saved,target.ApprovalMode());if err!=nil{return err}
+    db,p,err:=openInteractive(ctx,p,secret,func(ctx context.Context,t Target,fingerprint string)trustDecision{return confirmTransport(ctx,start.Account,t,fingerprint,saved)})
     for i:=range secret{secret[i]=0};if err!=nil{return err}
     defer db.Close()
     if start.Pending{

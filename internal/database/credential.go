@@ -14,6 +14,7 @@ import (
     "strings"
 
     "github.com/leo1394/homebrew-janus/internal/store"
+    "github.com/leo1394/homebrew-janus/pkg/janus"
 )
 
 func HelperPath()(string,error){
@@ -24,11 +25,11 @@ func HelperPath()(string,error){
 
 // This request contains public endpoint metadata only. A missing helper,
 // dismissed dialog, timeout or unexpected reply never grants an exception.
-func confirmTransport(ctx context.Context,a store.Account,target Target,fingerprint string)trustDecision{
+func confirmTransport(ctx context.Context,a store.Account,target Target,fingerprint string,saved janus.Profile)trustDecision{
     if a.Provider!="mysql"||a.User!=target.User||a.Port!=target.Port||a.Host!=target.Host{return ""}
     helper,err:=HelperPath();if err!=nil{return ""}
     id:=a.CredentialID;if id==""{id=a.ID}
-    request,err:=json.Marshal(map[string]string{"operation":"transport","provider":"mysql","accountId":id,"user":a.User,"host":a.Host,"port":strconv.Itoa(a.Port),"tlsMode":"auto","fingerprint":fingerprint,"previousFingerprint":target.TLSPin})
+    request,err:=json.Marshal(map[string]string{"operation":"transport","provider":"mysql","accountId":id,"user":a.User,"host":a.Host,"port":strconv.Itoa(a.Port),"tlsMode":"auto","fingerprint":fingerprint,"previousFingerprint":target.TLSPin,"deviceName":mysqlDeviceName(a,saved)})
     if err!=nil{return ""}
     bounded,cancel:=context.WithTimeout(ctx,180*time.Second);defer cancel()
     cmd:=exec.CommandContext(bounded,helper,"--database-credential")
@@ -36,6 +37,16 @@ func confirmTransport(ctx context.Context,a store.Account,target Target,fingerpr
     reply,err:=cmd.Output();if err!=nil||bounded.Err()!=nil{return ""}
     switch trustDecision(reply){case trustOnce:return trustOnce;case trustRemember:return trustRemember}
     return ""
+}
+
+// Only the selected saved profile can label a prompt. Account names are not device names.
+func mysqlDeviceName(a store.Account,p janus.Profile)string{
+    if a.Provider!="mysql"||!p.IsMySQL()||p.ID==""||p.AccountID==""||p.AccountID!=a.ID||p.Host!=a.Host||p.User!=a.User||p.Port!=a.Port||store.ValidateDeviceName(p.Name)!=nil{return ""}
+    return p.Name
+}
+func MySQLPassword(ctx context.Context,a store.Account,namespace string,enroll bool,saved janus.Profile,tlsMode ...string)([]byte,error){
+    operation:="read";if enroll{operation="enroll"}
+    return credentialOperationWithDisplay(ctx,a,namespace,operation,"",mysqlDeviceName(a,saved),tlsMode...)
 }
 
 // Password is owner-process-only. It never accepts a caller-selected helper path.
@@ -47,10 +58,10 @@ func Password(ctx context.Context,a store.Account,namespace string,enroll bool,t
 func ConfirmWebsite(ctx context.Context,a store.Account,namespace string)error{_,err:=credentialOperation(ctx,a,namespace,"confirm");return err}
 func DeleteCredential(ctx context.Context,a store.Account,namespace string)error{secret,err:=credentialOperation(ctx,a,namespace,"delete");for i:=range secret{secret[i]=0};return err}
 func WebsitePassword(ctx context.Context,a store.Account,namespace,browser string,enroll bool)([]byte,error){
-    operation:="read";if enroll{operation="enroll"};return credentialOperationWithBrowser(ctx,a,namespace,operation,browser)
+    operation:="read";if enroll{operation="enroll"};return credentialOperationWithDisplay(ctx,a,namespace,operation,browser,"")
 }
-func credentialOperation(ctx context.Context,a store.Account,namespace,operation string,tlsMode ...string)([]byte,error){return credentialOperationWithBrowser(ctx,a,namespace,operation,"",tlsMode...)}
-func credentialOperationWithBrowser(ctx context.Context,a store.Account,namespace,operation,browser string,tlsMode ...string)([]byte,error){
+func credentialOperation(ctx context.Context,a store.Account,namespace,operation string,tlsMode ...string)([]byte,error){return credentialOperationWithDisplay(ctx,a,namespace,operation,"","",tlsMode...)}
+func credentialOperationWithDisplay(ctx context.Context,a store.Account,namespace,operation,browser,deviceName string,tlsMode ...string)([]byte,error){
     helper,err:=HelperPath();if err!=nil{return nil,err}
     credentialID:=a.CredentialID;if credentialID==""{credentialID=a.ID}
     mode:="verify";if len(tlsMode)>0&&tlsMode[0]!=""{mode=tlsMode[0]}
@@ -58,6 +69,7 @@ func credentialOperationWithBrowser(ctx context.Context,a store.Account,namespac
     access:="";if len(tlsMode)>4{access=tlsMode[4]}
     candidate:="";if a.Provider=="website"&&operation=="delete"{candidate=a.CandidateCredentialID}
     fields:=map[string]string{"sqlAccess":access,"sqlDatabase":scope,"sqlTask":task,"sqlIdleMinutes":idle,"candidateAccountId":candidate,"accountId":credentialID,"host":a.Host,"user":a.User,"port":strconv.Itoa(a.Port),"operation":operation,"namespace":namespace,"tlsMode":mode,"provider":a.Provider,"environment":a.Environment,"websiteOrigin":a.WebsiteOrigin,"browser":browser}
+    if deviceName!=""{fields["deviceName"]=deviceName}
     if a.Provider==store.IAMProvider{
         if !a.ValidIAMBinding()||a.IAMNeedsRotation&&operation!="delete"{return nil,errors.New("IAM credential requires a verified rotation")}
         fields["iamNamespace"]=a.IAMNamespace

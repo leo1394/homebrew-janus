@@ -6,7 +6,30 @@ import (
     "os/exec"
     "strings"
     "testing"
+
+    "github.com/leo1394/homebrew-janus/internal/store"
+    "github.com/leo1394/homebrew-janus/pkg/janus"
 )
+func TestMySQLDeviceNameUsesOnlyMatchingProfile(t *testing.T){
+    a:=store.Account{ID:"account",Provider:"mysql",Name:"account label",User:"reader",Host:"db.example.test",Port:3306}
+    p:=janus.Profile{ID:"db",Name:"测试库 · A",Platform:"database",Type:"mysql",AccountID:a.ID,User:a.User,Host:a.Host,Port:a.Port}
+    if mysqlDeviceName(a,p)!=p.Name{t.Fatal("missing device name")}
+    binding:=Binding(p);p.Name="renamed"
+    if mysqlDeviceName(a,p)!=p.Name||binding!=Binding(p){t.Fatal("rename changed the connection binding")}
+    for _,change:=range []func(*janus.Profile){
+        func(q *janus.Profile){q.ID=""},
+        func(q *janus.Profile){q.Name="   "},
+        func(q *janus.Profile){q.Name="test\nnotice"},
+        func(q *janus.Profile){q.AccountID="other"},
+        func(q *janus.Profile){q.Host="other.example.test"},
+        func(q *janus.Profile){q.Port++},
+        func(q *janus.Profile){q.User="other"},
+        func(q *janus.Profile){q.Type="sqlite"},
+    }{
+        q:=p;change(&q);if mysqlDeviceName(a,q)!=""{t.Fatal("unbound or invalid label accepted",q)}
+    }
+    if mysqlDeviceName(a,janus.Profile{})!=""{t.Fatal("new device must show the address")}
+}
 func TestCredentialFailureClassification(t *testing.T){
     cancelled:=exec.Command("/bin/sh","-c","exit 2").Run()
     cases:=[]struct{ctx,read,wait error;diagnostic,want string}{

@@ -27,6 +27,16 @@ func TestCredentialRecoveryCommand(t *testing.T){
     out,err=execute(t,s,"credential","--help");if err!=nil||!strings.Contains(out,"--rotate"){t.Fatal(out,err)}
 }
 
+func TestMySQLCredentialDisplaySelection(t *testing.T){
+    account:=store.Account{ID:"account",Provider:"mysql"}
+    first:=janus.Profile{ID:"one",Platform:"database",Type:"mysql",AccountID:account.ID,Name:"first",Database:"one"}
+    second:=first;second.ID="two";second.Name="second";second.Database="two"
+    rows:=[]janus.Profile{first,second}
+    if _,p:=mysqlCredentialTarget(rows[:1],account,"");p!=first{t.Fatal("missing single linked device")}
+    if target,p:=mysqlCredentialTarget(rows,account,"");p.Name!=""||target.Database!="one"{t.Fatal("ambiguous account should keep its verification target without a label")}
+    if target,p:=mysqlCredentialTarget(rows,account,second.ID);p!=second||target.Database!="two"{t.Fatal("selected device was not used")}
+}
+
 func TestCredentialPickerEligibility(t *testing.T){
     rows:=[]janus.Profile{
         {ID:"database:db",Name:"db",Platform:"database",Type:"mysql",AccountID:"linked"},

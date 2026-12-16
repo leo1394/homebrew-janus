@@ -32,7 +32,8 @@ func(s *Sessions)CollectProfile(ctx context.Context,database,table string)(devic
         queries["indexes"]="SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME FROM information_schema.STATISTICS"+where+" ORDER BY INDEX_NAME, SEQ_IN_INDEX LIMIT 1001"
         queries["foreignKeys"]="SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE"+where+" AND REFERENCED_TABLE_NAME IS NOT NULL LIMIT 1001"
     }
-    data:=map[string]Result{};for key,sql:=range queries{result,err:=s.Query(request,session.ID,sql);if err!=nil{return failure("metadata query failed, denied or exceeded limits")};data[key]=result}
+    data:=map[string]any{};for key,sql:=range queries{result,err:=s.Query(request,session.ID,sql);if err!=nil{return failure("metadata query failed, denied or exceeded limits")};data[key]=result}
+    data["access"]=s.profileAccess(request,session.ID,database,table)
     if s.authorize!=nil{if err:=s.authorize();err!=nil{return failure("metadata authorization revoked")}}
     if s.admit!=nil{if err:=s.admit();err!=nil{return failure("metadata device changed")}}
     if !s.Accepting(){return failure("metadata collection stopped after disconnect")}

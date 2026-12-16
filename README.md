@@ -203,6 +203,10 @@ Connections collect SSH system/resources, A2X-declared agent capabilities and My
 MySQL column and index details are collected on demand with `--database NAME [--table NAME] --refresh`;
 business rows and credentials are never included. Models not reported by an agent remain unknown.
 
+MySQL profiles summarize SELECT, INSERT, UPDATE and DELETE grants for the account, database or table. `MySQL data access` shows `READ-ONLY`, `READ-WRITE`, `WRITE-ONLY`, `NONE` (none of these grants) or `UNKNOWN` (insufficient information). With `limited scope`, grants vary by object. Check the listed operations and the specific table. Schema privileges and server read-only settings appear separately. Agent writes still require database-specific approval.
+
+Run `janus profile DEVICE_ID --refresh` for the account overview. Add `--database app --table orders` to refresh a specific table. With `--json`, each section includes a `data.access` summary. Janus never tests writes or saves raw grant statements.
+
 ## Development
 
 Source builds require Go 1.22+ (or a newer version required by your macOS) and Xcode Command Line Tools with Swift.

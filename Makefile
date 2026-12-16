@@ -2,6 +2,7 @@ VERSION ?= $(strip $(shell cat VERSION.txt))
 RELEASE_DATE ?= $(shell date +%Y-%m-%d)
 GO ?= go
 SWIFTC ?= swiftc
+KEYCHAIN_INFO_FLAGS = -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker native/JanusKeychain-Info.plist
 -include signing.local.mk
 CODE_SIGN_IDENTITY ?= -
 SWIFT_TARGET ?= $(shell uname -m)-apple-macosx14.0
@@ -19,9 +20,9 @@ build: sqlite-worker build/libexec/janus-keychain build/libexec/janus-keychain-m
 sqlite-worker:
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '-s -w' -o internal/mobilesqlite/worker-arm64.bin ./cmd/janus-sqlite-android
 
-build/libexec/janus-keychain: native/KeychainPolicy.swift native/IdentityMigration.swift native/AgentIcons.swift native/AgentVerification.swift native/DatabaseCredential.swift native/SelectorInputSource.swift native/main.swift Makefile $(wildcard signing.local.mk)
+build/libexec/janus-keychain: native/JanusKeychain-Info.plist native/KeychainPolicy.swift native/IdentityMigration.swift native/AgentIcons.swift native/AgentVerification.swift native/DatabaseCredential.swift native/SelectorInputSource.swift native/main.swift Makefile $(wildcard signing.local.mk)
 	mkdir -p build/libexec
-	$(SWIFTC) -O -target $(SWIFT_TARGET) -module-cache-path $(CURDIR)/build/module-cache native/KeychainPolicy.swift native/IdentityMigration.swift native/AgentIcons.swift native/AgentVerification.swift native/DatabaseCredential.swift native/SelectorInputSource.swift native/main.swift -o build/libexec/.janus-keychain-new -framework AppKit -framework Security -framework LocalAuthentication
+	$(SWIFTC) -O $(KEYCHAIN_INFO_FLAGS) -target $(SWIFT_TARGET) -module-cache-path $(CURDIR)/build/module-cache native/KeychainPolicy.swift native/IdentityMigration.swift native/AgentIcons.swift native/AgentVerification.swift native/DatabaseCredential.swift native/SelectorInputSource.swift native/main.swift -o build/libexec/.janus-keychain-new -framework AppKit -framework Security -framework LocalAuthentication
 	codesign --force --sign "$(CODE_SIGN_IDENTITY)" --options runtime --identifier com.janus.ai.confidential.cli.keychain build/libexec/.janus-keychain-new
 	codesign --verify --strict build/libexec/.janus-keychain-new
 	mv -f build/libexec/.janus-keychain-new build/libexec/janus-keychain
@@ -37,6 +38,7 @@ test:
 	$(GO) test ./...
 
 test-native:
+	bash ./tests/native/test-mysql-approval.sh
 	./tests/native/test-acl-relocation.sh "$(CODE_SIGN_IDENTITY)"
 	./tests/native/test-migration-caller.sh "$(CODE_SIGN_IDENTITY)"
 	bash ./tests/native/test-database-caller.sh "$(CODE_SIGN_IDENTITY)"
@@ -53,8 +55,8 @@ build-universal: sqlite-worker
 	mkdir -p build/bin build/libexec build/share/janus build/slices
 	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 $(GO) build -tags janus_android_worker -trimpath -ldflags '-X github.com/leo1394/homebrew-janus/internal/metadata.Version=$(VERSION) -X github.com/leo1394/homebrew-janus/internal/metadata.Date=$(RELEASE_DATE)' -o build/slices/janus-arm64 ./cmd/janus
 	GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 $(GO) build -tags janus_android_worker -trimpath -ldflags '-X github.com/leo1394/homebrew-janus/internal/metadata.Version=$(VERSION) -X github.com/leo1394/homebrew-janus/internal/metadata.Date=$(RELEASE_DATE)' -o build/slices/janus-x86_64 ./cmd/janus
-	$(SWIFTC) -O -target arm64-apple-macosx14.0 -module-cache-path $(CURDIR)/build/module-cache native/KeychainPolicy.swift native/IdentityMigration.swift native/AgentIcons.swift native/AgentVerification.swift native/DatabaseCredential.swift native/SelectorInputSource.swift native/main.swift -o build/slices/helper-arm64 -framework AppKit -framework Security -framework LocalAuthentication
-	$(SWIFTC) -O -target x86_64-apple-macosx14.0 -module-cache-path $(CURDIR)/build/module-cache native/KeychainPolicy.swift native/IdentityMigration.swift native/AgentIcons.swift native/AgentVerification.swift native/DatabaseCredential.swift native/SelectorInputSource.swift native/main.swift -o build/slices/helper-x86_64 -framework AppKit -framework Security -framework LocalAuthentication
+	$(SWIFTC) -O $(KEYCHAIN_INFO_FLAGS) -target arm64-apple-macosx14.0 -module-cache-path $(CURDIR)/build/module-cache native/KeychainPolicy.swift native/IdentityMigration.swift native/AgentIcons.swift native/AgentVerification.swift native/DatabaseCredential.swift native/SelectorInputSource.swift native/main.swift -o build/slices/helper-arm64 -framework AppKit -framework Security -framework LocalAuthentication
+	$(SWIFTC) -O $(KEYCHAIN_INFO_FLAGS) -target x86_64-apple-macosx14.0 -module-cache-path $(CURDIR)/build/module-cache native/KeychainPolicy.swift native/IdentityMigration.swift native/AgentIcons.swift native/AgentVerification.swift native/DatabaseCredential.swift native/SelectorInputSource.swift native/main.swift -o build/slices/helper-x86_64 -framework AppKit -framework Security -framework LocalAuthentication
 	$(SWIFTC) -O -D JANUS_IDENTITY_MIGRATOR -target arm64-apple-macosx14.0 -module-cache-path $(CURDIR)/build/module-cache native/KeychainPolicy.swift native/IdentityMigration.swift native/AgentIcons.swift native/AgentVerification.swift native/DatabaseCredential.swift native/SelectorInputSource.swift native/main.swift -o build/slices/migrate-arm64 -framework AppKit -framework Security -framework LocalAuthentication
 	$(SWIFTC) -O -D JANUS_IDENTITY_MIGRATOR -target x86_64-apple-macosx14.0 -module-cache-path $(CURDIR)/build/module-cache native/KeychainPolicy.swift native/IdentityMigration.swift native/AgentIcons.swift native/AgentVerification.swift native/DatabaseCredential.swift native/SelectorInputSource.swift native/main.swift -o build/slices/migrate-x86_64 -framework AppKit -framework Security -framework LocalAuthentication
 	lipo -create build/slices/janus-arm64 build/slices/janus-x86_64 -output build/bin/janus
