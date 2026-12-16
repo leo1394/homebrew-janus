@@ -126,6 +126,10 @@ func(r *Runtime)validateRegistration(p janus.Profile,pending bool)error{
     return nil
 }
 func (r *Runtime) ensureRegistration(ctx context.Context,p janus.Profile,options []string,pending bool)error{
+    selectedID:=p.ID;if pending{selectedID=""}
+    return r.ensureMaster(ctx,p,options,pending,selectedID)
+}
+func (r *Runtime) ensureMaster(ctx context.Context,p janus.Profile,options []string,pending bool,selectedID string)error{
     if err := store.Validate(p); err != nil { return err }
     timing.Mark("runtime_lock_start")
     unlock, err := r.Store.Lock(strings.TrimPrefix(strings.TrimPrefix(p.ID,"terminal:"),"agent:")); if err != nil { return err }; defer unlock()
@@ -142,6 +146,14 @@ func (r *Runtime) ensureRegistration(ctx context.Context,p janus.Profile,options
     helper, err := r.helper(); if err != nil { return err }
     if os.Getenv("JANUS_TRACE")=="1" { fmt.Fprintf(os.Stderr,"janus helper_path=%s\n",filepath.Clean(helper)) }
     env := []string{"JANUS_TRACE_EPOCH="+timing.Epoch(),"SSH_ASKPASS="+helper,"SSH_ASKPASS_REQUIRE=force","DISPLAY=janus","LC_ALL=C","JANUS_SSH_HOST="+p.Host,"JANUS_SSH_USER="+p.User,"JANUS_SSH_PORT="+strconv.Itoa(p.Port),"JANUS_SSH_NAMESPACE="+r.CredentialNamespace,"JANUS_SSH_RECOVERY_SLOT="+p.CredentialSlot}
+    // A shared SSH master may belong to a different device. Resolve the selected
+    // ID at prompt time so a rename is reflected without changing the binding.
+    if selectedID!=""{
+        selected,err:=r.Store.Get(selectedID);if err!=nil{return err}
+        if selected.IsMySQL()||store.Target(selected)!=store.Target(p)||selected.CredentialSlot!=p.CredentialSlot{return errors.New("device transport changed; select the device again")}
+        kind:="ssh";if selected.IsAgent(){kind="agent"}
+        env=append(env,"JANUS_SSH_DEVICE_NAME="+selected.Name,"JANUS_SSH_DEVICE_KIND="+kind)
+    }
     masterBase := r.base(p)
     if options != nil { masterBase = []string{"-S",r.path(p),"-p",strconv.Itoa(p.Port),"-l",p.User,"-o","HostName="+p.Host}; masterBase = append(masterBase,options...) }
     args := append(masterBase, "-M", "-N", "-f", "-o", "ControlPersist="+strconv.Itoa(p.PersistSeconds), "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1", p.Host)

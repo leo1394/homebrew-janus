@@ -38,6 +38,7 @@ test:
 	$(GO) test ./...
 
 test-native:
+	bash ./tests/native/test-ssh-approval.sh
 	bash ./tests/native/test-mysql-approval.sh
 	./tests/native/test-acl-relocation.sh "$(CODE_SIGN_IDENTITY)"
 	./tests/native/test-migration-caller.sh "$(CODE_SIGN_IDENTITY)"

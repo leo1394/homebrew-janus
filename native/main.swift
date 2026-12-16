@@ -107,6 +107,39 @@ if args.count == 2 && args[1] == "--self-test" {
     do { guard policyIsProtected(try makeAccess()) else { fail("unprotected ACL") }; print("ACL policy OK"); exit(0) }
     catch { fail("ACL policy inspection failed") }
 }
+// OpenSSH is the immediate parent. Only trust a display name when the
+// process that started it is the signed Janus CLI from this team.
+func sshStartedByJanus(_ sshPID: pid_t) -> Bool {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(sshPID, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_ppid > 1,
+          let team = try? migrationTeam(currentHelperIdentifier),
+          let requirement = try? migrationRequirement("com.janus.ai.confidential.cli", team) else { return false }
+    var code: SecCode?
+    guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid as String: NSNumber(value: info.pbi_ppid)] as CFDictionary, [], &code) == errSecSuccess,
+          let code else { return false }
+    return SecCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), requirement) == errSecSuccess && getppid() == sshPID
+}
+
+func sshDeviceLabel(_ environment: [String: String], trusted: Bool) -> String? {
+    guard trusted, let name = environment["JANUS_SSH_DEVICE_NAME"], name.utf8.count <= 800,
+          !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          name.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil else { return nil }
+    switch environment["JANUS_SSH_DEVICE_KIND"] {
+    case "ssh": return localized("SSH device “\(name)”", "SSH 设备“\(name)”")
+    case "agent": return localized("Agent device “\(name)”", "Agent 设备“\(name)”")
+    default: return nil
+    }
+}
+
+func sshApprovalReason(_ label: String?, binding: String, needsMigration: Bool) -> String {
+    if needsMigration {
+        return localized("update SSH credential access and connect to \(label ?? binding)", "更新 SSH 凭据访问权限并连接 \(label ?? binding)")
+    }
+    if let label { return localized("connect to \(label)", "连接 \(label)") }
+    return localized("Use saved SSH password for \(binding)", "使用已保存的 SSH 密码连接 \(binding)")
+}
+
 let deleting = args.count == 5 && args[1] == "--delete"
 let diagnosing = args.count == 5 && args[1] == "--diagnose-access"
 let env = ProcessInfo.processInfo.environment
@@ -173,6 +206,9 @@ installDialogEditingMenu()
 app.setActivationPolicy(.accessory)
 trace("application_init_complete")
 let prompt = args[1]
+let deviceLabel = sshDeviceLabel(env, trusted: env["JANUS_SSH_DEVICE_NAME"] != nil && sshStartedByJanus(parent))
+let sshBinding = "\(user)@\(host):\(port)"
+let sshDetails = (deviceLabel.map { $0 + "\n" } ?? "") + sshBinding
 func alert(_ title: String, _ detail: String) -> NSAlert {
     let dialog = NSAlert()
     dialog.icon = NSWorkspace.shared.icon(forFile: "/System/Applications/Utilities/Terminal.app")
@@ -186,7 +222,7 @@ func alert(_ title: String, _ detail: String) -> NSAlert {
 }
 // OpenSSH asks for host-key consent before any password request.
 if prompt.contains("Are you sure you want to continue connecting") {
-    let dialog = alert(localized("Trust SSH host key?", "信任此 SSH 主机密钥？"), prompt)
+    let dialog = alert(localized("Trust SSH host key?", "信任此 SSH 主机密钥？"), (deviceLabel.map { $0 + "\n" } ?? "") + prompt)
     trace("hostkey_dialog_presenting")
     guard dialog.runModal() == .alertFirstButtonReturn, getppid() == parent else { exit(1) }
     print("yes"); exit(0)
@@ -226,7 +262,7 @@ do {
         }
         let needsMigration = !applicationCurrent || !partitionCurrent
         trace("acl_policy_complete")
-        let reason = needsMigration ? localized("Authorize Janus Confidential CLI to update this SSH credential's helper access and connect to \(user)@\(host):\(port)", "授权 Janus Confidential CLI 更新此 SSH 凭据的助手权限并连接 \(user)@\(host):\(port)") : localized("Use saved SSH password for \(user)@\(host):\(port)", "使用已保存的 SSH 密码连接 \(user)@\(host):\(port)")
+        let reason = sshApprovalReason(deviceLabel, binding: sshBinding, needsMigration: needsMigration)
         credentialStage = "owner_authorization"
         var secret = try authorizedSecret(authorize: { authorize(reason, parent: parent) }, read: {
             guard getppid() == parent else { throw NSError(domain: "Janus", code: 3) }
@@ -283,10 +319,10 @@ do {
       }
     }
     trace("saved_credential_absent")
-    let dialog = alert(localized("Janus Confidential CLI - Save confidentially", "Janus Confidential CLI - 安全保存"), "\(user)@\(host):\(port)\n" + localized("Password saved in macOS Keychain.", "密码仅保存到 macOS 钥匙串。"))
+    let dialog = alert(localized("Janus Confidential CLI - Save confidentially", "Janus Confidential CLI - 安全保存"), sshDetails + "\n" + localized("Password saved in macOS Keychain.", "密码仅保存到 macOS 钥匙串。"))
     if !recoverySlot.isEmpty {
         dialog.messageText = localized("Janus Confidential CLI - Recover SSH credential", "Janus Confidential CLI - 恢复 SSH 凭据")
-        dialog.informativeText = "\(user)@\(host):\(port)\n" + localized("Save a separate credential. The old item is retained. Janus switches only after SSH authentication succeeds.", "保存独立凭据，保留旧条目。仅在 SSH 认证成功后切换。")
+        dialog.informativeText = sshDetails + "\n" + localized("Save a separate credential. The old item is retained. Janus switches only after SSH authentication succeeds.", "保存独立凭据，保留旧条目。仅在 SSH 认证成功后切换。")
     }
     dialog.window.title = dialog.messageText
     let saveButton = dialog.buttons[0]

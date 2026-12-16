@@ -69,7 +69,8 @@ func (r *Runtime) agenuxRegistrationArguments(ctx context.Context,p janus.Profil
         base=[]string{"-F","/dev/null","-S",r.AgentControlSocket}
     } else {
         source,sourcePending,err:=r.agentMasterProfile(p,pending);if err!=nil{return nil,err}
-        if err:=r.ensureRegistration(ctx,source,nil,sourcePending);err!=nil{return nil,err}
+        selectedID:=p.ID;if pending{selectedID=""}
+        if err:=r.ensureMaster(ctx,source,nil,sourcePending,selectedID);err!=nil{return nil,err}
         base=r.base(source)
     }
     args:=append(base,"-o","ControlMaster=no","-o","BatchMode=yes","-o","ProxyCommand=/usr/bin/false","-T")

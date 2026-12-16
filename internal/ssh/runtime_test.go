@@ -20,6 +20,40 @@ func fixture(t *testing.T)(*Runtime,janus.Profile){
     return &Runtime{Store:s,Helper:"/fixture/keychain"},p
 }
 func socket(t *testing.T,r *Runtime,p janus.Profile){t.Helper();l,err:=net.Listen("unix",r.path(p));if err!=nil{t.Fatal(err)};t.Cleanup(func(){l.Close()})}
+func TestSSHApprovalUsesSelectedDeviceOnSharedMaster(t *testing.T){
+    for _,kind:=range []string{"ssh","pi","codex","pending"}{
+        t.Run(kind,func(t *testing.T){
+            r,terminal:=fixture(t)
+            if err:=r.Store.Rename(terminal.ID,"Build Host");err!=nil{t.Fatal(err)}
+            selected:=terminal
+            label,deviceKind:="Build Host","ssh"
+            if kind=="pending"{
+                probe,err:=r.Store.PrepareAgentDiscovery(terminal.User,terminal.Host,terminal.Port,"subsystem");if err!=nil{t.Fatal(err)}
+                selected=probe
+            }else if kind!="ssh"{
+                agent,_,err:=r.Store.AddAgentType(terminal.User,terminal.Host,terminal.Port,"subsystem",kind);if err!=nil{t.Fatal(err)}
+                selected=agent;label,deviceKind="测试 · "+kind,"agent"
+                if err:=r.Store.Rename(agent.ID,label);err!=nil{t.Fatal(err)}
+            }
+            starts:=0
+            r.Run=func(_ context.Context,args,env []string,tty bool)error{
+                if env==nil{return nil}
+                starts++
+                fields:=map[string]string{}
+                for _,entry:=range env{k,v,_:=strings.Cut(entry,"=");fields[k]=v}
+                if fields["JANUS_SSH_HOST"]!=terminal.Host||fields["JANUS_SSH_USER"]!=terminal.User||fields["JANUS_SSH_PORT"]!="22"{t.Fatal("SSH target changed")}
+                if kind=="pending"{
+                    if fields["JANUS_SSH_DEVICE_NAME"]!=""||fields["JANUS_SSH_DEVICE_KIND"]!=""{t.Fatal("discovery inherited a different device name")}
+                }else if fields["JANUS_SSH_DEVICE_NAME"]!=label||fields["JANUS_SSH_DEVICE_KIND"]!=deviceKind{t.Fatal("wrong approval device")}
+                if strings.Contains(strings.Join(args," "),label){t.Fatal("display name leaked into arguments")}
+                socket(t,r,terminal);return nil
+            }
+            var err error
+            if kind=="ssh"{err=r.Ensure(context.Background(),selected)}else{_,err=r.agenuxRegistrationArguments(context.Background(),selected,kind=="pending")}
+            if err!=nil||starts!=1{t.Fatal(starts,err)}
+        })
+    }
+}
 func TestReuseDoesNotLaunchOrAuthorize(t *testing.T){
     r,p:=fixture(t);socket(t,r,p);calls:=0
     r.Run=func(_ context.Context,args,env []string,terminal bool)error{calls++;if !strings.Contains(strings.Join(args," "),"-O check")||env!=nil{t.Fatal(args,env)};return nil}
