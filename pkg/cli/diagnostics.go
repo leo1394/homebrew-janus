@@ -61,6 +61,11 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
     help:=path+" --help"
     d:=failureDiagnostic{title:"Command failed: "+path+".",details:[]string{text}}
     set:=func(title,stage string,actions ...string)failureDiagnostic{d.title=title;d.stage=stage;d.actions=actions;return d}
+    if strings.Contains(text,"MOBILE_PLUGIN_DOWNLOAD:"){
+        action:="janus plugin install mobile"
+        if path=="janus plugin upgrade"{action="janus plugin upgrade mobile"}
+        return set("Janus Mobile download failed.","GitHub release download","Check the reported host and network or proxy settings, then retry:",action)
+    }
     if strings.HasPrefix(text,"MOBILE_PLUGIN_"){
         return set("Mobile command unavailable.","Janus Mobile","janus plugin info mobile")
     }

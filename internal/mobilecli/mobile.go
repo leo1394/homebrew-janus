@@ -77,7 +77,18 @@ func ConnectMobile(cmd *cobra.Command,r *mobile.Runtime,d mobile.Device)error{
     verified,e:=r.Revalidate(cmd.Context(),d);if e!=nil{return e};tool,e:=r.Tool("adb");if e!=nil{return e}
     fmt.Fprintln(cmd.ErrOrStderr(),"Connecting via "+verified.Preferred().Medium+". A disconnected shell is not automatically resumed.")
     rememberMobile(cmd,r,verified)
-    return mobileProcess(cmd.Context(),cmd,tool,"-s",verified.Preferred().Target,"shell")
+    in,inOK:=cmd.InOrStdin().(*os.File)
+    out,outOK:=cmd.OutOrStdout().(*os.File)
+    interactive:=inOK&&outOK&&term.IsTerminal(int(in.Fd()))&&term.IsTerminal(int(out.Fd()))
+    return mobileProcess(cmd.Context(),cmd,tool,shellArgs(verified.Preferred().Target,interactive)...)
+}
+
+func shellArgs(target string,interactive bool)[]string{
+    args:=[]string{"-s",target,"shell"}
+    // A bare exit inherits the last command's status. Let adb suppress
+    // remote exit codes only for a terminal, never suppress adb's own errors.
+    if interactive{args=append(args,"-x")}
+    return args
 }
 func rememberMobile(cmd *cobra.Command,r *mobile.Runtime,d mobile.Device){
     ctx,cancel:=context.WithTimeout(cmd.Context(),time.Second);defer cancel()

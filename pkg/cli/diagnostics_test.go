@@ -26,6 +26,8 @@ func TestActionableFailureCategories(t *testing.T){
         {"janus browser install","invalid browser registration","Browser registration","janus browser list"},
         {"janus browser export","extension directory must be new: file exists","Output directory creation","Choose a new directory"},
         {"janus profile","no cached profile; connect to the device or run janus profile ID --refresh","Cached profile lookup","--refresh"},
+        {"janus devices","MOBILE_PLUGIN_DOWNLOAD: asset at github.com: connection reset","GitHub release download","janus plugin install mobile"},
+        {"janus plugin upgrade","MOBILE_PLUGIN_DOWNLOAD: release metadata at api.github.com: timeout","GitHub release download","janus plugin upgrade mobile"},
         {"janus upgrade","ambiguous installation ownership; reinstall explicitly","Installation ownership or version","original package manager"},
         {"janus agent session import","HISTORY_SOURCE_DELETED","Import tombstone check","Do not remove the tombstone"},
         {"janus spawn mysql","database connection failed","Database connection setup","do not disable TLS"},

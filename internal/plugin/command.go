@@ -8,13 +8,10 @@ import (
     "encoding/json"
     "errors"
     "fmt"
-    "io"
-    "net/http"
     "os"
     "path/filepath"
     "runtime"
     "strings"
-    "time"
 
     "github.com/leo1394/homebrew-janus/internal/metadata"
     "github.com/leo1394/homebrew-janus/internal/mobileapi"
@@ -24,24 +21,9 @@ import (
 
 type asset struct{Version,URL,Digest string;Size int}
 
-func get(ctx context.Context,url string,limit int)([]byte,error){
-    client:=http.Client{Timeout:60*time.Second,CheckRedirect:func(req *http.Request,via []*http.Request)error{
-        if len(via)>4||req.URL.Scheme!="https"||!strings.HasSuffix(req.URL.Hostname(),".githubusercontent.com"){return invalid}
-        return nil
-    }}
-    req,e:=http.NewRequestWithContext(ctx,http.MethodGet,url,nil);if e!=nil{return nil,e}
-    resp,e:=client.Do(req)
-    if e!=nil{return nil,errors.New("mobile plugin download unavailable; check network access to GitHub")}
-    defer resp.Body.Close()
-    if resp.StatusCode!=http.StatusOK{return nil,fmt.Errorf("mobile plugin download failed (HTTP %d)",resp.StatusCode)}
-    data,e:=io.ReadAll(io.LimitReader(resp.Body,int64(limit)+1))
-    if e!=nil||len(data)>limit{return nil,invalid}
-    return data,nil
-}
-
 // Resolve only official, stable release assets. Never execute PATH plugins.
 func latest(ctx context.Context)(asset,error){
-    data,e:=get(ctx,"https://api.github.com/repos/leo1394/homebrew-janus/releases/latest",1<<20)
+    data,e:=download(ctx,"https://api.github.com/repos/leo1394/homebrew-janus/releases/latest",1<<20,false)
     if e!=nil{return asset{},e}
     return parseRelease(data)
 }
@@ -88,7 +70,7 @@ func (m *Manager)install(cmd *cobra.Command,upgrade,ask bool)error{
         answer,e:=bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
         if e!=nil||!strings.EqualFold(strings.TrimSpace(answer),"y")&&!strings.EqualFold(strings.TrimSpace(answer),"yes"){return missing}
     }
-    data,e:=get(cmd.Context(),a.URL,a.Size);if e!=nil{return e}
+    data,e:=download(cmd.Context(),a.URL,a.Size,true);if e!=nil{return e}
     if e=m.activate(cmd,a,data,upgrade);e!=nil{return e}
     fmt.Fprintln(cmd.ErrOrStderr(),"Installed Janus Mobile",a.Version)
     return nil
