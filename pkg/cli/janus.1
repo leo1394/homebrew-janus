@@ -62,7 +62,8 @@ version known to Xcode even when offline.
 .B spawn USER@HOST [-p PORT]
 Register a device or connect to its existing profile. Port defaults to 22.
 Passwords are entered in native UI and saved to Keychain. SSH arguments are passed directly; Janus Confidential CLI reserves master control (-M, -S, -O).
-Failed login leaves the profile saved for retry.
+New SSH devices are saved only after authentication and a successful master check.
+Failed reconnects preserve existing profiles. A password saved in Keychain can remain after a failed login.
 .TP
 .B spawn sqlite [MOBILE_ID] [--app PACKAGE] [--database ID] [--mode auto|live|snapshot] [--readonly]
 Select an authorized phone, application and database. Start read-only.

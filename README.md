@@ -111,7 +111,7 @@ return JSON. Available capabilities depend on the remote Agent server.
 <table>
 <tr><th width="320">Command</th><th>Purpose</th></tr>
 <tr><td><code>devices&nbsp;[--list|--json]&nbsp;[--mobile]</code></td><td>List SSH, PostgreSQL, MySQL and agent devices. Add <code>--mobile</code> to include Android, iOS and saved SQLite devices.</td></tr>
-<tr><td><code>spawn&nbsp;USER@HOST&nbsp;[-p&nbsp;PORT]</code></td><td>Register a new device or connect to an existing one</td></tr>
+<tr><td><code>spawn&nbsp;USER@HOST&nbsp;[-p&nbsp;PORT]</code></td><td>Register a new SSH device only after authentication and a successful master check. Failed reconnects preserve existing devices.</td></tr>
 <tr><td><code>spawn&nbsp;pg&nbsp;USER@HOST</code></td><td>Register a PostgreSQL device and open an interactive session</td></tr>
 <tr><td><code>spawn&nbsp;mysql&nbsp;USER@HOST</code></td><td>Register a MySQL target and account; verify TLS and open a SQL session</td></tr>
 <tr><td><code>spawn&nbsp;agent&nbsp;USER@HOST</code></td><td>Register and connect to a remote Agent</td></tr>

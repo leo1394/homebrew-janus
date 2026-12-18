@@ -1,6 +1,7 @@
 package store
 
 import (
+    "context"
     "errors"
     "os"
     "path/filepath"
@@ -10,6 +11,22 @@ import (
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
 func testStore(t *testing.T)Store{t.Helper();return Store{Root:filepath.Join(t.TempDir(),"base")}}
+func TestSSHRegistrationChecksCurrentBindings(t *testing.T){
+    s:=testStore(t)
+    pending,fresh,err:=s.PrepareSSH("alice","EXAMPLE.com",22)
+    if err!=nil||!fresh{t.Fatal(err)}
+    if _,err:=os.Stat(filepath.Join(s.Root,"devices.json"));!os.IsNotExist(err){t.Fatal("pending SSH wrote registry",err)}
+    agent,_,err:=s.AddAgent("alice","example.com",22,"subsystem");if err!=nil{t.Fatal(err)}
+    agent.CredentialSlot=strings.Repeat("a",64)
+    if err:=s.Save([]janus.Profile{agent});err!=nil{t.Fatal(err)}
+    if _,err:=s.RegisterAuthenticatedSSH(context.Background(),pending);err==nil{t.Fatal("accepted stale credential binding")}
+    next,fresh,err:=s.PrepareSSH("alice","example.com",22)
+    if err!=nil||!fresh||next.CredentialSlot!=agent.CredentialSlot{t.Fatal("credential sharing lost",err)}
+    saved,err:=s.RegisterAuthenticatedSSH(context.Background(),next)
+    if err!=nil||saved!=next||saved.Name==agent.Name{t.Fatal("invalid registered device",err)}
+    if _,err=s.RegisterAuthenticatedSSH(context.Background(),next);err==nil{t.Fatal("duplicate registration")}
+    rows,err:=s.List();if err!=nil||len(rows)!=2{t.Fatal("unexpected registry contents",err)}
+}
 func TestIdentityAndNames(t *testing.T){
     s:=testStore(t)
     a,new,err:=s.Add("alice","EXAMPLE.com",22);if err!=nil||!new{t.Fatal(a,new,err)}

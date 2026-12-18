@@ -136,11 +136,17 @@ func (r *Runtime) ensureMaster(ctx context.Context,p janus.Profile,options []str
     unlock, err := r.Store.Lock(strings.TrimPrefix(strings.TrimPrefix(p.ID,"terminal:"),"agent:")); if err != nil { return err }; defer unlock()
     timing.Mark("runtime_lock_acquired")
     if err:=r.validateRegistration(p,pending);err!=nil{return err}
+    return r.startMaster(ctx,p,options,selectedID,false)
+}
+func (r *Runtime) startMaster(ctx context.Context,p janus.Profile,options []string,selectedID string,newTerminal bool)error{
     if runtime.GOOS != "darwin" && r.Run == nil { return errors.New("SSH credential authorization requires macOS") }
     if err := store.SecureDir(filepath.Join(r.Store.Root,"ssh")); err != nil { return err }
     if err:=r.controlDirectory(p,true);err!=nil{return err}
     timing.Mark("master_check_start")
-    live, err := r.Connected(ctx,p); if err != nil { return err }; if live { timing.Mark("master_reused"); return nil }
+    live, err := r.Connected(ctx,p); if err != nil { return err }; if live {
+        if newTerminal{return errors.New("unexpected control socket for new SSH device")}
+        timing.Mark("master_reused"); return nil
+    }
     timing.Mark("master_check_complete")
     if !controlPathFits(r.path(p)){return errors.New("SSH control path exceeds temporary socket budget")}
     if _, err := os.Lstat(r.path(p)); err == nil { return errors.New("stale SSH control socket; run disconnect before reconnecting") }
@@ -160,9 +166,16 @@ func (r *Runtime) ensureMaster(ctx context.Context,p janus.Profile,options []str
     args := append(masterBase, "-M", "-N", "-f", "-o", "ControlPersist="+strconv.Itoa(p.PersistSeconds), "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1", p.Host)
     started := time.Now()
     trace("transport_start",started)
-    if err := r.run(ctx,args,env,false); err != nil { return fmt.Errorf("SSH master creation failed: %w",err) }
+    if err := r.run(ctx,args,env,false); err != nil {
+        if newTerminal{r.stopUnregisteredMaster(p)}
+        return fmt.Errorf("SSH master creation failed: %w",err)
+    }
     live, err = r.Connected(ctx,p)
-    if err != nil { return err }; if !live { return errors.New("SSH master did not become ready") }
+    if err!=nil||!live{
+        if newTerminal{r.stopUnregisteredMaster(p)}
+        if err!=nil{return err}
+        return errors.New("SSH master did not become ready")
+    }
     trace("master_ready",started)
     return nil
 }

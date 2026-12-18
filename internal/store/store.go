@@ -2,6 +2,7 @@
 package store
 
 import (
+    "context"
     "crypto/rand"
     "encoding/json"
     "errors"
@@ -174,29 +175,61 @@ func (s Store) AddAgentType(user,host string,port int,transport,kind string)(jan
 }
 func (s Store) add(user, host string, port int, transport,kind string) (janus.Profile, bool, error) {
     unlock, err := s.Lock("registry"); if err != nil { return janus.Profile{}, false, err }; defer unlock()
-    rows, err := s.List(); if err != nil { return janus.Profile{}, false, err }
-    p := janus.Profile{Host: strings.ToLower(host), User: user, Port: port, Name: user+"@"+strings.ToLower(host), PersistSeconds: 7200}
+    doc,err:=s.readDocument();if err!=nil{return janus.Profile{},false,err}
+    p,fresh,err:=prepareTransport(doc,user,host,port,transport,kind,"")
+    if err!=nil{return p,false,err}
+    if fresh{doc.Profiles=append(doc.Profiles,p)}else if p.IsAgent()&&(p.AgentTransport!=transport||p.Platform!="a2x"||p.Type!=kind){
+        p.AgentTransport=transport;p.Platform="a2x";p.Type=kind
+        for i,row:=range doc.Profiles{if row.ID==p.ID{doc.Profiles[i]=p;break}}
+    }else{return p,false,nil}
+    return p,fresh,s.saveDocument(doc)
+}
+
+// PrepareSSH reserves no registry entry while OpenSSH authenticates. The new
+// terminal ID also identifies its private control socket after registration.
+func(s Store)PrepareSSH(user,host string,port int)(janus.Profile,bool,error){
+    doc,err:=s.readDocument();if err!=nil{return janus.Profile{},false,err}
+    return prepareTransport(doc,user,host,port,"","","")
+}
+
+func(s Store)RegisterAuthenticatedSSH(ctx context.Context,p janus.Profile)(janus.Profile,error){
+    if !strings.HasPrefix(p.ID,"terminal:")||p.DevicePlatform()!="terminal"||p.DeviceType()!="ssh"{return p,errors.New("invalid pending SSH device")}
+    if err:=ctx.Err();err!=nil{return p,err}
+    unlock,err:=s.Lock("registry");if err!=nil{return p,err};defer unlock()
+    doc,err:=s.readDocument();if err!=nil{return p,err}
+    current,fresh,err:=prepareTransport(doc,p.User,p.Host,p.Port,"","",p.ID);if err!=nil{return p,err}
+    if !fresh{return p,errors.New("SSH device registered during authentication; reconnect using the saved device")}
+    if current.CredentialSlot!=p.CredentialSlot{return p,errors.New("SSH credential changed during authentication; retry")}
+    if err:=ctx.Err();err!=nil{return p,err}
+    doc.Profiles=append(doc.Profiles,current)
+    return current,s.saveDocument(doc)
+}
+
+func prepareTransport(doc document,user,host string,port int,transport,kind,id string)(janus.Profile,bool,error){
+    p := janus.Profile{ID:id,Host: strings.ToLower(host), User: user, Port: port, Name: user+"@"+strings.ToLower(host), PersistSeconds: 7200}
     if transport!="" {p.Platform="a2x";p.Type=kind;p.AgentTransport=transport}
     if err := Validate(p); err != nil { return p, false, err }
     names := map[string]bool{}
-    for i, existing := range rows {
+    for _,alias:=range doc.DatabaseAliases{names[strings.ToLower(alias.Name)]=true}
+    for _, existing := range doc.Profiles {
+        if existing.ID==id{return p,false,errors.New("device ID already registered")}
         if !existing.IsNetworkDatabase() && Target(existing)==Target(p){p.CredentialSlot=existing.CredentialSlot}
         if deviceKey(existing) == deviceKey(p) {
-            if existing.IsAgent() && (existing.AgentTransport!=transport || existing.Platform!="a2x" || existing.Type!=kind) {existing.AgentTransport=transport;existing.Platform="a2x";existing.Type=kind;rows[i]=existing;return existing,false,s.Save(rows)}
             return existing, false, nil
         }
         names[strings.ToLower(existing.Name)] = true
     }
-    if len(rows) >= 2000 { return p, false, errors.New("device limit reached") }
+    if len(doc.Profiles) >= 2000 { return p, false, errors.New("device limit reached") }
     if names[strings.ToLower(p.Name)] { p.Name += fmt.Sprintf(":%d", port) }
     base := p.Name
     for n := 2; names[strings.ToLower(p.Name)]; n++ { p.Name = fmt.Sprintf("%s (%d)", base, n) }
+    if id!=""{return p,true,nil}
     var uuid [16]byte
     if _, err := rand.Read(uuid[:]); err != nil { return p, false, err }
     uuid[6] = (uuid[6]&15)|64; uuid[8] = (uuid[8]&63)|128
     p.ID = fmt.Sprintf("terminal:%x-%x-%x-%x-%x", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:])
     if p.IsAgent() { p.ID=strings.Replace(p.ID,"terminal:","agent:",1) }
-    return p, true, s.Save(append(rows, p))
+    return p, true, nil
 }
 
 func (s Store) Get(id string) (janus.Profile, error) {

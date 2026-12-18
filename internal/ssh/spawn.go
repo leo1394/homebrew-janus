@@ -5,10 +5,13 @@ import (
     "context"
     "errors"
     "fmt"
+    "os"
     "os/exec"
     "strconv"
     "strings"
+    "time"
 
+    "github.com/leo1394/homebrew-janus/internal/store"
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
 
@@ -36,13 +39,30 @@ func (r *Runtime) Spawn(ctx context.Context,args []string)error{
     data,err:=query.Output();if err!=nil{return fmt.Errorf("invalid SSH arguments: %w",err)}
     target,err:=resolvedProfile(string(data));if err!=nil{return err}
     options,err:=transportOptions(args);if err!=nil{return err}
-    p,_,err:=r.Store.Add(target.User,target.Host,target.Port);if err!=nil{return err}
-    if err:=r.ensure(ctx,p,options);err!=nil{return err}
+    p,err:=r.spawnMaster(ctx,target,options);if err!=nil{return err}
     r.startProfile(p)
     // Janus owns transport/authentication; caller arguments control the attached
     // session. First-value SSH options prevent overriding the master boundary.
     prefix:=[]string{"-S",r.path(p),"-o","ControlMaster=no","-o","BatchMode=yes","-o","ProxyCommand=/usr/bin/false","-o","HostName="+p.Host,"-l",p.User,"-p",strconv.Itoa(p.Port)}
     return r.run(ctx,append(prefix,args...),nil,true)
+}
+
+func(r *Runtime)spawnMaster(ctx context.Context,target janus.Profile,options []string)(janus.Profile,error){
+    if err:=store.SecureDir(r.Store.Root);err!=nil{return target,err}
+    p,pending,err:=r.Store.PrepareSSH(target.User,target.Host,target.Port);if err!=nil{return p,err}
+    if !pending{return p,r.ensure(ctx,p,options)}
+    // This random ID is private until the authenticated master is ready.
+    // Never hold the registry lock across network I/O or the native prompt.
+    if err:=r.startMaster(ctx,p,options,"",true);err!=nil{return p,err}
+    saved,err:=r.Store.RegisterAuthenticatedSSH(ctx,p)
+    if err!=nil{r.stopUnregisteredMaster(p);return p,err}
+    return saved,nil
+}
+
+func(r *Runtime)stopUnregisteredMaster(p janus.Profile){
+    if info,err:=os.Lstat(r.path(p));err!=nil||info.Mode()&os.ModeSocket==0{return}
+    cleanup,cancel:=context.WithTimeout(context.Background(),3*time.Second);defer cancel()
+    _ = r.run(cleanup,append(r.base(p),"-O","stop",p.Host),nil,false)
 }
 
 // Separate pre-destination options from the remote command without shell parsing.

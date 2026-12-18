@@ -110,7 +110,7 @@ Agent 设备显示为 `PLATFORM=a2x`，类型由远端服务确认。
 <table>
 <tr><th width="320">命令</th><th>用途</th></tr>
 <tr><td><code>devices&nbsp;[--list|--json]&nbsp;[--mobile]</code></td><td>默认列出 SSH、PostgreSQL、MySQL 和 Agent 设备。加上 <code>--mobile</code> 才会同时显示 Android、iOS 和已登记的 SQLite 设备。</td></tr>
-<tr><td><code>spawn&nbsp;USER@HOST&nbsp;[-p&nbsp;PORT]</code></td><td>登记新设备，或连接已有设备</td></tr>
+<tr><td><code>spawn&nbsp;USER@HOST&nbsp;[-p&nbsp;PORT]</code></td><td>SSH 认证成功且主连接就绪后才登记新设备。已有设备重连失败时保留原记录。</td></tr>
 <tr><td><code>spawn&nbsp;pg&nbsp;USER@HOST</code></td><td>登记 PostgreSQL 设备并进入交互终端</td></tr>
 <tr><td><code>spawn&nbsp;mysql&nbsp;USER@HOST</code></td><td>登记 MySQL 目标与账户，验证 TLS 后进入 SQL 会话</td></tr>
 <tr><td><code>spawn&nbsp;agent&nbsp;USER@HOST</code></td><td>登记并连接远程 Agent</td></tr>
