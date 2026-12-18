@@ -35,6 +35,16 @@ with tempfile.TemporaryDirectory(prefix='janus-install-tests-') as tmp:
     run(base, env=env)
     installed = prefix / 'bin/janus'
     before = digest(installed)
+    assert not (prefix / 'bin/janus-mobile').exists()
+    assert 'not installed' in run([str(installed), 'plugin', 'list'], env=env).stdout
+    assert 'mobile' in run([str(installed), '__complete', 'plugin', 'install', ''], env=env).stdout
+    assert 'Usage:' in run([str(installed), 'spawn', 'sqlite', '--help'], env=env).stdout
+    for args in [['devices', '--mobile', '--json'], ['spawn', 'sqlite'], ['pair'], ['install', '--target', 'example.apk']]:
+        failed = run([str(installed), *args], env=env, ok=False)
+        assert 'MOBILE_PLUGIN_REQUIRED' in failed.stderr and 'janus plugin install mobile' in failed.stderr, failed
+        assert not failed.stdout, failed
+    assert not (Path(env['HOME']) / '.janus/base/plugins').exists()
+    assert json.loads(run([str(installed), 'devices', '--json'], env=env).stdout) == []
     assert run([str(installed), 'version'], env=env).stdout == run([str(ROOT / 'build/bin/janus'), '--version'], env=env).stdout
     for path in ['share/man/man1/janus.1', 'share/bash-completion/completions/janus', 'share/zsh/site-functions/_janus', 'share/fish/vendor_completions.d/janus.fish', 'libexec/janus-keychain', 'libexec/janus-keychain-migrate']:
         assert (prefix / path).is_file(), path

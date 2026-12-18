@@ -61,6 +61,9 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
     help:=path+" --help"
     d:=failureDiagnostic{title:"Command failed: "+path+".",details:[]string{text}}
     set:=func(title,stage string,actions ...string)failureDiagnostic{d.title=title;d.stage=stage;d.actions=actions;return d}
+    if strings.HasPrefix(text,"MOBILE_PLUGIN_"){
+        return set("Mobile command unavailable.","Janus Mobile","janus plugin info mobile")
+    }
     if path=="janus spawn sqlite"||path=="janus connect"||path=="janus profile"{
         switch strings.SplitN(text," ",2)[0]{
         case "LIVE_UNAVAILABLE:":return set("Live SQLite access is unavailable.","Mobile SQLite provider selection","Check the application’s debug registration or explicitly request an authorized snapshot. No database was copied.")

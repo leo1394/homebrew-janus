@@ -29,7 +29,8 @@ func parse(value string)(version,error){
     var v version
     for i:=range v{n,err:=strconv.ParseUint(parts[i+1],10,64);if err!=nil{return v,err};v[i]=n};return v,nil
 }
-func compare(current,latest string)(int,error){
+// Compare orders two stable release versions.
+func Compare(current,latest string)(int,error){
     a,err:=parse(current);if err!=nil{return 0,err};b,err:=parse(latest);if err!=nil{return 0,err}
     for i:=range a{if a[i]<b[i]{return -1,nil};if a[i]>b[i]{return 1,nil}};return 0,nil
 }
@@ -90,14 +91,14 @@ func command(d dependencies)*cobra.Command{
     cmd.Flags().BoolVar(&yes,"yes",false,"Approve an available upgrade without an interactive prompt")
     cmd.RunE=func(cmd *cobra.Command,args []string)error{
         next,err:=latest(cmd.Context(),d.client,"https://api.github.com/repos/leo1394/homebrew-janus/releases/latest");if err!=nil{return err}
-        ordering,err:=compare(d.version,next);if err!=nil{return fmt.Errorf("development build requires an explicit rebuild/install: %w",err)}
+        ordering,err:=Compare(d.version,next);if err!=nil{return fmt.Errorf("development build requires an explicit rebuild/install: %w",err)}
         if ordering==0{fmt.Fprintf(cmd.OutOrStdout(),"Congrats! You're already on the latest version of janus (which is v%s)\n",next);return nil}
         if ordering>0{fmt.Fprintf(cmd.OutOrStdout(),"Installed janus v%s is newer than stable v%s; no downgrade performed.\n",d.version,next);return nil}
         executable,err:=d.executable();if err!=nil{return err};destination,err:=d.owner(executable);if err!=nil{return err}
         if destination.brew!=""{
             update:=exec.CommandContext(cmd.Context(),destination.brew,"update");update.Stdout=cmd.OutOrStdout();update.Stderr=cmd.ErrOrStderr();if err:=d.run(update);err!=nil{return fmt.Errorf("Homebrew metadata refresh failed: %w",err)}
             available,err:=brewVersion(cmd.Context(),destination,d.output);if err!=nil{return err}
-            n,err:=compare(available,next);if err!=nil{return err};if n<0{return fmt.Errorf("v%s is not available through %s yet (Formula has v%s)",next,destination.formula,available)};if n>0{return errors.New("Formula target changed beyond the checked release; rerun upgrade")}
+            n,err:=Compare(available,next);if err!=nil{return err};if n<0{return fmt.Errorf("v%s is not available through %s yet (Formula has v%s)",next,destination.formula,available)};if n>0{return errors.New("Formula target changed beyond the checked release; rerun upgrade")}
         }
         fmt.Fprintf(cmd.OutOrStdout(),"v%s is out! You're currently on v%s.\n",next,d.version)
         if destination.brew!=""{fmt.Fprintf(cmd.OutOrStdout(),"Method: Homebrew (%s), target v%s\n",destination.formula,next)}else{fmt.Fprintf(cmd.OutOrStdout(),"Method: standalone (%s), target v%s\n",destination.prefix,next);if destination.adopt{fmt.Fprintln(cmd.OutOrStdout(),"Initialize standalone installation metadata at this prefix.")}}

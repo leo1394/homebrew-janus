@@ -271,6 +271,21 @@ make build
 
 ## 移动设备
 
+从 0.4.0 起，Android、iOS 和移动 SQLite 由可选的官方插件提供。Homebrew 和独立安装默认只安装主程序及原生助手。升级保留设备历史、SQLite 登记和设备 ID。首次使用移动功能可在交互终端确认下载，或手动安装。
+
+```sh
+janus plugin list
+janus plugin install mobile
+janus plugin info mobile
+janus plugin upgrade mobile
+janus plugin rollback mobile
+janus plugin remove mobile
+```
+
+插件按 macOS 架构下载。安装时验证 SHA-256、开发者签名、公证和协议。卸载保留设备记录，旧会话可继续使用已加载的版本。普通 `devices`、帮助和补全不启动插件。脚本、Agent 和 JSON 模式缺少插件时返回 `MOBILE_PLUGIN_REQUIRED`。自动化调用可设置 `JANUS_NONINTERACTIVE=1` 禁止自动询问安装。插件不会通过 SSH 代替移动连接。
+
+开发时用 `make package-mobile` 分别构建两个架构。`make package` 同时打包主程序和插件。开发构建保留调试信息，正式构建裁剪 Go 调试信息。使用 `-tags janus_no_plugins` 可关闭插件下载及执行。临时签名包仅供隔离测试，无法通过生产安装校验。
+
 移动设备探测按需启用，依赖 ADB 或 Xcode CoreDevice。列表显示稳定UUID（输入仍兼容原始设备标识）；身份核对一致的USB和无线通道合并，可用USB优先。iOS 不提供设备 Shell，已授权的应用 SQLite 会话有独立入口。
 
 ```sh

@@ -15,7 +15,7 @@ import (
     "github.com/leo1394/homebrew-janus/internal/a2x"
     "github.com/leo1394/homebrew-janus/internal/database"
     "github.com/leo1394/homebrew-janus/internal/deviceprofile"
-    "github.com/leo1394/homebrew-janus/internal/mobile"
+    "github.com/leo1394/homebrew-janus/internal/mobileapi"
     "github.com/leo1394/homebrew-janus/internal/store"
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
@@ -26,12 +26,12 @@ func postgresSection(key string)(string,string,bool){
     value:=strings.TrimPrefix(key,"postgresql:");i:=strings.LastIndexByte(value,':')
     if i<=0{return "","",false};return value[:i],value[i+1:],true
 }
-func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db database.Runtime,m *mobile.Runtime,complete func(*cobra.Command,[]string,string)([]string,cobra.ShellCompDirective)){
+func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db database.Runtime,m mobileapi.Runner,complete func(*cobra.Command,[]string,string)([]string,cobra.ShellCompDirective)){
     var refresh,asJSON,showAll,onlyMobile bool;var databaseName,schema,table string
     command:=&cobra.Command{Use:"profile [ID|NAME]",Short:"View a cached device profile or explicitly refresh it.",Long:"Show locally cached SSH system information, agent capabilities, Android and iOS details, mobile SQLite schema or MySQL and PostgreSQL metadata. iOS profiles include the native UDID. Use --mobile to select only phones and their SQLite databases. Reading does not connect or request credentials. --refresh uses the normal connection approval when required. MySQL profiles show account grants and server read-only settings separately. Table details are collected on request without reading business rows.",Args:cobra.MaximumNArgs(1),Example:"  janus profile\n  janus profile --mobile\n  janus profile MOBILE_ID --json\n  janus profile server-name --refresh\n  janus profile database-name --database app --table orders --refresh\n  janus profile database-name --show-all --refresh\n  janus profile server-name --json",RunE:func(cmd *cobra.Command,args []string)error{
         if showAll&&(databaseName!=""||table!=""){return errors.New("--show-all cannot be combined with --database or --table")}
         if len(databaseName)>64||len(table)>64{return errors.New("database and table names must be at most 64 bytes")}
-        rows,phones,err:=profileDevices(s,m,onlyMobile);if err!=nil{return err}
+        rows,phones,err:=profileDevices(s,onlyMobile);if err!=nil{return err}
         var p janus.Profile
         if len(args)==0{
             if onlyMobile&&len(rows)==0{return errors.New("no cached mobile devices; run janus devices --mobile")}
@@ -59,8 +59,9 @@ func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db 
             if table!=""&&databaseName==""{return errors.New("--table requires --database")}
             if (showAll||databaseName!=""||table!="")&&!p.IsMySQL(){return errors.New("database profile options require a MySQL device")}
         }
-        if p.IsSQLite(){return sqliteProfile(cmd,s,m,p,phones,refresh,asJSON)}
-        if h,ok:=phones[p.ID];ok{return showMobileProfile(cmd,m,p,h,refresh,asJSON)}
+        if p.IsSQLite()||p.Platform=="android"||p.Platform=="ios"{
+            return mobileapi.Do(cmd,m,mobileapi.Call{Method:"device.profile",ID:p.ID,Refresh:refresh,JSON:asJSON})
+        }
         if refresh{
             switch{
             case p.IsNetworkDatabase():

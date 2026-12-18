@@ -19,7 +19,6 @@ import (
     "github.com/leo1394/homebrew-janus/internal/mobilesqlite/engine"
 )
 
-var worker []byte
 var unavailable=errors.New("SQL_EXECUTOR_UNAVAILABLE")
 
 type native struct{
@@ -39,7 +38,7 @@ func (s *Session) runAs(args ...string)[]string{
 }
 
 func (s *Session) deploy(ctx context.Context)(*native,error){
-    if len(worker)==0{return nil,unavailable}
+    worker,err:=loadWorker();if err!=nil{return nil,err}
     abi,err:=s.adb(ctx,"shell","getprop","ro.product.cpu.abi")
     if err!=nil{return nil,lost}
     if strings.TrimSpace(string(abi))!="arm64-v8a"{return nil,unavailable}

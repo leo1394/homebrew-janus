@@ -1,7 +1,8 @@
-package cli
+package mobilecli
 
 import (
     "github.com/leo1394/homebrew-janus/internal/sqlresult"
+    "github.com/leo1394/homebrew-janus/internal/terminal"
     "bufio"
     "context"
     "encoding/json"
@@ -25,44 +26,6 @@ import (
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
 
-func savedDevices(s store.Store)([]janus.Profile,error){
-    rows,err:=s.List();if err!=nil{return nil,err}
-    targets,err:=savedSQLiteTargets(s,rows);if err!=nil{return nil,err}
-    for _,t:=range targets{rows=append(rows,t.Profile())}
-    return rows,nil
-}
-
-func savedSQLiteTargets(s store.Store,rows []janus.Profile)([]sqlite.Target,error){
-    targets,err:=sqlite.List(s);if err!=nil{return nil,err}
-    ids:=map[string]bool{}
-    for _,p:=range rows{ids[displayID(p.ID)]=true}
-    for _,t:=range targets{
-        if ids[displayID(t.ID)]{return nil,errors.New("AMBIGUOUS_TARGET: conflicting saved device IDs")}
-        ids[displayID(t.ID)]=true
-    }
-    return targets,nil
-}
-
-func sqliteCommand(cmd *cobra.Command,s store.Store,r *mobile.Runtime,args []string)error{
-    var app,database,mode string
-    var readonly bool
-    sub:=&cobra.Command{Use:"sqlite [MOBILE_ID]",Short:"Inspect an authorized mobile SQLite database. Starts read-only.",
-        Args:cobra.MaximumNArgs(1),SilenceUsage:true,SilenceErrors:true}
-    sub.SetUsageTemplate(strings.ReplaceAll(sub.UsageTemplate(),"{{.UseLine}}","janus spawn {{.UseLine}}"))
-    sub.SetOut(cmd.OutOrStdout());sub.SetErr(cmd.ErrOrStderr())
-    sub.Flags().StringVar(&app,"app","","Android package or iOS bundle ID")
-    sub.Flags().StringVar(&database,"database","","Registered database ID or unique file name")
-    sub.Flags().StringVar(&mode,"mode","auto","auto, live or snapshot")
-    sub.Flags().BoolVar(&readonly,"readonly",false,"Lock this session to read-only")
-    sub.RunE=func(_ *cobra.Command,argv []string)error{
-        t:=sqlite.Target{App:app,Database:database,Mode:mode,Locked:readonly}
-        if len(argv)>0{t.Mobile=argv[0]}
-        return runSQLite(cmd,s,r,t,false)
-    }
-    sub.SetArgs(args)
-    return sub.ExecuteContext(cmd.Context())
-}
-
 func sqlitePick(cmd *cobra.Command,prompt selector.Prompt,list []selector.Candidate)(int,error){
     f,ok:=cmd.InOrStdin().(*os.File)
     if !ok||!term.IsTerminal(int(f.Fd())){return 0,fmt.Errorf("%s: specify a unique target in non-interactive mode",prompt.Title)}
@@ -73,7 +36,7 @@ func sqlitePick(cmd *cobra.Command,prompt selector.Prompt,list []selector.Candid
     return n,nil
 }
 
-func sqliteDatabaseIndex(cmd *cobra.Command,choices []selector.Candidate,mode string,interactive bool)(int,error){
+func SQLiteDatabaseIndex(cmd *cobra.Command,choices []selector.Candidate,mode string,interactive bool)(int,error){
     index:=-1
     for i,choice:=range choices{
         if choice.Disabled{continue}
@@ -138,7 +101,7 @@ func runSQLite(cmd *cobra.Command,s store.Store,r *mobile.Runtime,t sqlite.Targe
     }
     if len(matches)==0{return errors.New("NO_DATABASES: requested database is not available")}
     if t.ID!=""&&len(matches)>1{return errors.New("AMBIGUOUS_TARGET: reselect the database")}
-    index,err:=sqliteDatabaseIndex(cmd,choices,t.Mode,interactive);if err!=nil{return err}
+    index,err:=SQLiteDatabaseIndex(cmd,choices,t.Mode,interactive);if err!=nil{return err}
     var previous *sqlite.Target
     if t.ID!=""{previous=&t}
     session.Locked=t.Locked
@@ -148,10 +111,10 @@ func runSQLite(cmd *cobra.Command,s store.Store,r *mobile.Runtime,t sqlite.Targe
     if err=sqlite.Save(s,&session.Target);err!=nil{return err}
     if profileOnly{return nil}
     fmt.Fprintf(cmd.OutOrStdout(),"[Janus] Connected to %s on %s. ID %s\n",session.Name,session.Device,displayID(session.ID))
-    return sqliteShell(cmd,s,session,reader,interactive)
+    return SQLiteShell(cmd,s,session,reader,interactive)
 }
 
-func sqliteProfile(cmd *cobra.Command,s store.Store,r *mobile.Runtime,p janus.Profile,phones map[string]mobile.History,refresh,asJSON bool)error{
+func SQLiteProfile(cmd *cobra.Command,s store.Store,r *mobile.Runtime,p janus.Profile,phones map[string]mobile.History,refresh,asJSON bool)error{
     t,err:=sqlite.Get(s,p.ID);if err!=nil{return err}
     if refresh{
         if err=runSQLite(cmd,s,r,t,true);err!=nil{return err}
@@ -171,7 +134,7 @@ func sqliteProfile(cmd *cobra.Command,s store.Store,r *mobile.Runtime,p janus.Pr
     if udid!=""{fields=append(fields,[]string{"UDID",udid})}
     fields=append(fields,[]string{"Application",t.App},[]string{"Database",t.Name},[]string{"Provider",t.Provider},
         []string{"User version",t.Version},[]string{"Observed",t.Observed.Format(time.RFC3339)})
-    fmt.Fprintln(out,displayTable(fields))
+    fmt.Fprintln(out,terminal.DisplayTable(fields))
     result:=engine.Result{Columns:[]string{"Table","Columns","Indexes"}}
     for _,table:=range t.Tables{
         result.Rows=append(result.Rows,sqlresult.Fields(table.Name,strings.Join(table.Columns,", "),strings.Join(table.Indexes,", ")))
@@ -202,7 +165,7 @@ func sqliteDatabases(out io.Writer,s *sqlite.Session,mode string)error{
 }
 
 // A trailing \G is a display request only when it terminates unquoted SQL.
-func sqliteStatement(buf string)(string,bool){
+func SQLiteStatement(buf string)(string,bool){
     if sqlresult.StatementComplete(buf,true){return buf,false}
     trimmed:=strings.TrimSpace(buf)
     if sql,ok:=strings.CutSuffix(trimmed,"\\G");ok&&sqlresult.StatementComplete(sql+";",true){
@@ -231,7 +194,7 @@ End SQL statements with a semicolon, e.g. SELECT * FROM products LIMIT 5;
 Use \G instead of ; for one vertical result, e.g. SELECT * FROM products LIMIT 1\G
 Press Ctrl+C to clear unfinished SQL or cancel a running query.`
 
-func sqliteShell(cmd *cobra.Command,st store.Store,s *sqlite.Session,reader *bufio.Reader,tty bool)error{
+func SQLiteShell(cmd *cobra.Command,st store.Store,s *sqlite.Session,reader *bufio.Reader,tty bool)error{
     out:=cmd.OutOrStdout()
     if err:=sqliteInfo(out,s,"table");err!=nil{return err}
     if tty{fmt.Fprintln(out,"Type .help for commands or .tables to list tables and views.")}
@@ -317,7 +280,7 @@ func sqliteShell(cmd *cobra.Command,st store.Store,s *sqlite.Session,reader *buf
         }else{
             if len(buf)+len(next.line)+1>engine.MaxSQL{return errors.New("SQL exceeds 256 KiB")}
             buf+=next.line+"\n"
-            statement,vertical:=sqliteStatement(buf)
+            statement,vertical:=SQLiteStatement(buf)
             if statement==""{continue}
             if vertical{resultMode="vertical"}
             sql=statement;buf=""

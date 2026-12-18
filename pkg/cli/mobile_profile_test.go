@@ -1,6 +1,7 @@
 package cli
 
 import (
+    "github.com/leo1394/homebrew-janus/internal/mobilecli"
     "bytes"
     "context"
     "encoding/json"
@@ -26,7 +27,7 @@ func TestMobileProfileOffline(t *testing.T){
     if err:=sqlite.Save(st,&db);err!=nil{t.Fatal(err)}
     run:=func(args ...string)string{
         t.Helper()
-        cmd,err:=New(Options{Store:st,Mobile:m});if err!=nil{t.Fatal(err)}
+        cmd,err:=New(Options{Store:st,Mobile:mobilecli.New(m)});if err!=nil{t.Fatal(err)}
         var out bytes.Buffer;cmd.SetOut(&out);cmd.SetErr(&out);cmd.SetArgs(args)
         if err=cmd.Execute();err!=nil{t.Fatalf("%v: %v",args,err)}
         if strings.Contains(out.String(),"private-network")||strings.Contains(out.String(),"192.0.2."){t.Fatal("private network data exposed")}
@@ -42,7 +43,7 @@ func TestMobileProfileOffline(t *testing.T){
     if out:=run("__complete","profile","");!strings.Contains(out,phone.Name)||strings.Count(out,android.DisplayID())!=1||strings.Contains(out,phone.ID){t.Fatal("bad mobile completion")}
     if err:=m.Forget(phone.DisplayID());err!=nil{t.Fatal(err)}
     if out:=run("profile",db.ID);!strings.Contains(out,"orders.db")||strings.Contains(out,"UDID"){t.Fatal("orphaned SQLite profile lost or stale")}
-    if _,err:=execute(t,st,"profile",phone.DisplayID());err==nil{t.Fatal("removed phone still resolved")}
+    if _,err:=executeMobile(t,st,"profile",phone.DisplayID());err==nil{t.Fatal("removed phone still resolved")}
 }
 
 func TestMobileProfileRefreshAndAmbiguity(t *testing.T){
@@ -52,7 +53,7 @@ func TestMobileProfileRefreshAndAmbiguity(t *testing.T){
         d:=mobile.Device{ID:id,Platform:"android",Name:"Same",Transports:[]mobile.Transport{{State:"available",Medium:"usb",Verified:true}}}
         if err:=m.Remember(d,mobile.Network{},"");err!=nil{t.Fatal(err)}
     }
-    if _,err:=execute(t,st,"profile","Same");err==nil||!strings.Contains(err.Error(),"AMBIGUOUS_TARGET"){t.Fatal("ambiguous device name",err)}
+    if _,err:=executeMobile(t,st,"profile","Same");err==nil||!strings.Contains(err.Error(),"AMBIGUOUS_TARGET"){t.Fatal("ambiguous device name",err)}
     m.Lookup=func(name string)(string,error){if name=="adb"{return "/fixture/adb",nil};return "",os.ErrNotExist}
     m.Run=func(_ context.Context,_ string,args ...string)([]byte,error){
         if args[0]=="devices"{return []byte("List of devices attached\nphone1 device usb:1 model:New_Name\n"),nil}
@@ -61,17 +62,17 @@ func TestMobileProfileRefreshAndAmbiguity(t *testing.T){
         }
         return []byte("phone1\n"),nil
     }
-    cmd,err:=New(Options{Store:st,Mobile:m});if err!=nil{t.Fatal(err)}
+    cmd,err:=New(Options{Store:st,Mobile:mobilecli.New(m)});if err!=nil{t.Fatal(err)}
     var out bytes.Buffer;cmd.SetOut(&out);cmd.SetErr(&bytes.Buffer{});cmd.SetArgs([]string{"profile","phone1","--refresh","--json"})
     if err=cmd.Execute();err!=nil{t.Fatal(err)}
-    var info phoneProfile
+    var info mobilecli.PhoneProfile
     if err=json.Unmarshal(out.Bytes(),&info);err!=nil||info.Name!="New Name"||info.Ready==nil||!*info.Ready||info.Connected==nil||!*info.Connected{t.Fatal("missing refreshed status",err)}
     if info.Make!="Sample"||info.OS!="Android"||info.OSVersion!="14"||info.BuildNumber!="UP1A"||info.APILevel!=34||info.Model!="Demo Plus"{t.Fatal("missing Android software or model")}
-    text,err:=execute(t,st,"profile","phone1");if err!=nil{t.Fatal(err)}
+    text,err:=executeMobile(t,st,"profile","phone1");if err!=nil{t.Fatal(err)}
     for _,field:=range []string{"Make","Sample","Model","Android","OS version","14","UP1A","Demo Plus","2025-05-01","arm64-v8a"}{
         if !strings.Contains(text,field){t.Errorf("missing cached %s",field)}
     }
-    if _,err=execute(t,st,"profile","phone1","--database","orders");err==nil{t.Fatal("accepted MySQL option")}
+    if _,err=executeMobile(t,st,"profile","phone1","--database","orders");err==nil{t.Fatal("accepted MySQL option")}
 }
 
 func TestPairedIOSSystemProfile(t *testing.T){
@@ -89,9 +90,9 @@ func TestPairedIOSSystemProfile(t *testing.T){
     if err=m.Remember(d,mobile.Network{},"");err!=nil{t.Fatal(err)}
     d.System=mobile.SystemInfo{}
     if err=m.Remember(d,mobile.Network{},"");err!=nil{t.Fatal(err)}
-    raw,err:=execute(t,st,"profile",d.DisplayID(),"--json");if err!=nil{t.Fatal(err)}
-    var info phoneProfile
+    raw,err:=executeMobile(t,st,"profile",d.DisplayID(),"--json");if err!=nil{t.Fatal(err)}
+    var info mobilecli.PhoneProfile
     if err=json.Unmarshal([]byte(raw),&info);err!=nil||info.Make!="Apple"||info.OS!="iOS"||info.OSVersion!="18.7.12"||info.BuildNumber!="22H390"||info.ProductType!="iPhone11,8"||info.UDID!="phone"||info.LastSuccess!=""{t.Fatal("invalid cached iOS profile",err)}
-    text,err:=execute(t,st,"profile","Phone")
+    text,err:=executeMobile(t,st,"profile","Phone")
     if err!=nil||!strings.Contains(text,"iPhone XR")||!strings.Contains(text,"18.7.12")||!strings.Contains(text,"22H390"){t.Fatal("missing iOS details",err)}
 }

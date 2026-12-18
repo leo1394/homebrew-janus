@@ -1,22 +1,5 @@
 package cli
 
-import (
-    "strings"
+import "github.com/leo1394/homebrew-janus/internal/terminal"
 
-    "github.com/rivo/uniseg"
-)
-
-// Pad plain cells by terminal columns, not rune count. Apply colours afterwards.
-func displayTable(rows [][]string)string{
-    var widths []int
-    for _,row:=range rows{for col,cell:=range row{
-        if col>=len(widths){widths=append(widths,0)}
-        if n:=uniseg.StringWidth(cell);n>widths[col]{widths[col]=n}
-    }}
-    var out strings.Builder
-    for _,row:=range rows{for col,cell:=range row{
-        out.WriteString(cell)
-        if col<len(row)-1{out.WriteString(strings.Repeat(" ",widths[col]-uniseg.StringWidth(cell)+2))}
-    };out.WriteByte('\n')}
-    return out.String()
-}
+func displayTable(rows [][]string)string{return terminal.DisplayTable(rows)}

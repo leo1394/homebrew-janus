@@ -9,8 +9,8 @@ ARCHS=$(lipo -archs build/bin/janus)
 for ARCH in $ARCHS; do
     case "$ARCH" in arm64|x86_64) ;; *) echo "Unsupported architecture: $ARCH" >&2; exit 1;; esac
     ASSET="janus_${VERSION}_darwin_${ARCH}.tar.gz"
-    tar -czf "dist/$ASSET" -C build bin/janus libexec/janus-keychain libexec/janus-keychain-migrate share/janus/install.sh SHA256SUMS
+    COPYFILE_DISABLE=1 tar -czf "dist/$ASSET" -C build bin/janus libexec/janus-keychain libexec/janus-keychain-migrate share/janus/install.sh SHA256SUMS
     (cd dist && shasum -a 256 "$ASSET" > "$ASSET.sha256")
 done
-(cd dist && shasum -a 256 janus_"${VERSION}"_darwin_*.tar.gz > SHA256SUMS)
+(cd dist && shasum -a 256 janus_"${VERSION}"_darwin_*.tar.gz janus-mobile_"${MOBILE_VERSION:-$VERSION}"_darwin_{arm64,x86_64}.tar.gz > SHA256SUMS)
 echo "Created precompiled archives for $ARCHS and dist/SHA256SUMS for version $VERSION."

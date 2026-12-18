@@ -12,6 +12,16 @@ SSH operations require macOS, system OpenSSH and the installed native helper.
 Help, version and completion do not require a device or credential.
 .SH COMMANDS
 .TP
+.B plugin list
+Show local mobile plugin status without starting or downloading it.
+.TP
+.B plugin info|install|upgrade|rollback|remove mobile
+Manage the optional official macOS plugin for Android, iOS and mobile SQLite.
+The first interactive mobile command can offer a verified download.
+Set JANUS_NONINTERACTIVE=1 to suppress this prompt.
+Scripts and JSON calls fail with MOBILE_PLUGIN_REQUIRED when the plugin is absent.
+Removing the plugin preserves device history, SQLite registrations and open sessions.
+.TP
 .B pair [ID|NAME] [--platform android|ios] [--address IP:PORT] [--pair-address IP:PORT]
 Restore a wireless mobile connection using known network history or current service
 discovery. Ping is only a hint; device identity is verified before history updates.

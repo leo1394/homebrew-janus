@@ -14,7 +14,7 @@ import (
 type roundTrip func(*http.Request)(*http.Response,error)
 func (f roundTrip) RoundTrip(r *http.Request)(*http.Response,error){return f(r)}
 func TestVersionOrdering(t *testing.T){
-    for _,tc:=range []struct{a,b string;want int}{{"1.9.0","v1.10.0",-1},{"v1.10.0","1.9.0",1},{"1.0.0","1.0.0",0},{"2.0.0","1.99.99",1}}{got,err:=compare(tc.a,tc.b);if err!=nil||got!=tc.want{t.Fatal(tc,got,err)}}
+    for _,tc:=range []struct{a,b string;want int}{{"1.9.0","v1.10.0",-1},{"v1.10.0","1.9.0",1},{"1.0.0","1.0.0",0},{"2.0.0","1.99.99",1}}{got,err:=Compare(tc.a,tc.b);if err!=nil||got!=tc.want{t.Fatal(tc,got,err)}}
     for _,bad:=range []string{"0.1.0-dev","1.0","01.0.0","1.0.0-rc1","999999999999999999999.0.0"}{if _,err:=parse(bad);err==nil{t.Fatal("invalid version accepted",bad)}}
 }
 func TestConfirmationDefaultsToNo(t *testing.T){

@@ -4,7 +4,7 @@ package mobile
 import (
     "bytes"
     "context"
-    "crypto/sha1"
+    "github.com/leo1394/homebrew-janus/internal/mobileapi"
     "encoding/json"
     "errors"
     "fmt"
@@ -35,12 +35,7 @@ type Device struct {
     Hosts []string `json:"-"`
     System SystemInfo `json:"-"`
 }
-// DisplayID is a deterministic UUIDv5; protocol identifiers remain internal.
-func (d Device) DisplayID()string{
-    namespace:=[]byte{0x6b,0xa7,0xb8,0x11,0x9d,0xad,0x11,0xd1,0x80,0xb4,0x00,0xc0,0x4f,0xd4,0x30,0xc8}
-    hash:=sha1.New();hash.Write(namespace);hash.Write([]byte("janus:mobile:"+d.Key()));id:=hash.Sum(nil)[:16];id[6]=(id[6]&0x0f)|0x50;id[8]=(id[8]&0x3f)|0x80
-    return fmt.Sprintf("%x-%x-%x-%x-%x",id[:4],id[4:6],id[6:8],id[8:10],id[10:])
-}
+func (d Device) DisplayID()string{return mobileapi.DisplayID(d.Key())}
 func (d Device) Key()string{return d.Platform+"\x00"+d.ID}
 func (d Device) Preferred()Transport{
     best:=Transport{Medium:"unknown",State:"unavailable"};score:=-1

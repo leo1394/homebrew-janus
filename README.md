@@ -274,6 +274,21 @@ Account IDs use `janusacc-xxxx-xxxx-xxxx-xxxxxxxxxxxx` (36 characters, with a ra
 
 ## Mobile devices
 
+Starting with 0.4.0, the optional official mobile plugin provides Android, iOS and mobile SQLite. Homebrew and standalone installs include Core and its native helpers. Upgrades preserve device IDs, history and SQLite registrations. Confirm the download at first interactive use or install explicitly.
+
+```sh
+janus plugin list
+janus plugin install mobile
+janus plugin info mobile
+janus plugin upgrade mobile
+janus plugin rollback mobile
+janus plugin remove mobile
+```
+
+Janus downloads the native macOS architecture and verifies SHA-256, Developer ID, notarization and protocol compatibility. Removal keeps registered devices. Open sessions retain their version. Plain `devices`, help and completion never launch the plugin. Missing plugins return `MOBILE_PLUGIN_REQUIRED` in scripts, agent sessions and JSON mode. Set `JANUS_NONINTERACTIVE=1` to suppress install prompts in automated terminals. Mobile targets never fall back to SSH.
+
+Use `make package-mobile` for both plugin architectures or `make package` for Core and plugins. Development builds retain Go debug information. Release builds strip it. Build with `-tags janus_no_plugins` to disable plugin downloads and execution. Ad-hoc builds are for isolated tests and cannot pass production installation checks.
+
 Mobile discovery is opt-in and requires ADB and/or Xcode CoreDevice. Devices use stable UUIDs (native serials remain accepted as input); verified USB and wireless transports merge, with available USB preferred. iOS device shells are unavailable. Authorized SQLite sessions are supported separately.
 
 ```sh

@@ -108,7 +108,7 @@ flowchart TD
 | 位置 | 复用与新增职责 |
 | --- | --- |
 | `internal/mobile`、`pkg/cli/mobile.go` | 复用设备发现、稳定展示 ID、通道和选择器。为 SQLite 增加独立能力判断，不沿用拒绝 iOS shell 的选择条件 |
-| `pkg/cli/root.go`、`pkg/cli/agent.go`、拟增 `pkg/cli/sqlite.go` | 增加 spawn 分发、参数补全、connect 路由、选择器和状态提示。接入 `--help`、两份手册及中英文说明 |
+| `pkg/cli/root.go`、`pkg/cli/agent.go`、`pkg/cli/mobile.go`、`internal/mobilecli/sqlite.go` | 增加 spawn 分发、参数补全、connect 路由、选择器和状态提示。接入 `--help`、两份手册及中英文说明 |
 | `pkg/cli/mysql.go`、拟增 `internal/sqlrepl` | 抽取输入循环、结果呈现、取消和生命周期。保留 MySQL 现有 JSON、分号、退出和错误语义 |
 | 拟增 `internal/mobilesqlite` | 目标解析、能力选择、授权、会话、SQLite 操作策略和错误码。子包 `bridge`、`android`、`snapshot` 各负责一种适配器 |
 | `pkg/janus/contracts.go`、`internal/store`、`internal/deviceprofile` | 增加 SQLite 目标类型、身份校验、原子登记与离线结构缓存。与物理设备历史、MySQL 账户隔离 |
