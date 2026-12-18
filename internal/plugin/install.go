@@ -65,7 +65,12 @@ func verifyMobileSignature(self,path string)error{
     // An inline codesign requirement starts with "=". Verify the notarized
     // Mach-O directly: app-bundle assessment rejects standalone CLI tools.
     requirement:=`=anchor apple generic and certificate leaf[subject.OU] = "`+string(team[1])+`" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and identifier "com.janus.ai.confidential.cli.mobile" and notarized`
-    if exec.CommandContext(ctx,"/usr/bin/codesign","--verify","--strict","-R",requirement,path).Run()!=nil{return invalid}
+    // Check cached tickets first so an installed plugin can be used offline.
+    // A standalone executable cannot carry a stapled ticket. On a cold host
+    // fetch it explicitly, keeping the same publisher and notarization rule.
+    if exec.CommandContext(ctx,"/usr/bin/codesign","--verify","--strict","-R",requirement,path).Run()!=nil{
+        if exec.CommandContext(ctx,"/usr/bin/codesign","--verify","--strict","--check-notarization","-R",requirement,path).Run()!=nil{return invalid}
+    }
     return nil
 }
 
