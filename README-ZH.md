@@ -52,8 +52,10 @@ janus connect 'Build Server'
 
 列表字段为 `ID NAME PLATFORM TYPE CONNECTED READY`。SSH 行显示
 `PLATFORM=terminal`、`TYPE=ssh`，`terminal` 不是命令或别名。
-可复用主连接存在时，两列状态均为绿色 `✔︎`；确认失败显示红色 `✘`，未知显示 `-`。
-JSON 使用布尔值或 null，不含颜色。
+
+网络设备的 `CONNECTED` 表示本地连接可复用。`READY` 独立检查远端协议响应。MySQL 需要返回有效的握手包，PostgreSQL 需要响应 SSLRequest，SSH 和 A2X 需要返回 SSH 协议标识。探测不登录、不读取密码、不执行 SQL，也不验证 Agent 实例是否可用。
+
+每次列表查询对同一协议、主机和端口只探测一次，最多 8 路并发。单个目标在 1 秒内未返回有效响应时显示 `✘`。整批网络探测限时 1.5 秒，来不及完成的项目显示 `-`。成功显示 `✔︎`。JSON 对应 `false`、`null` 和 `true`。
 
 ## 架构
 

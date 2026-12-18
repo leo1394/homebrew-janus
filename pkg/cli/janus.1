@@ -36,7 +36,12 @@ reinstall confirmations remain interactive. An unknown result is not retried.
 .B devices [--list | --json] [--mobile]
 List saved devices; table output is the default. Columns are ID, NAME, PLATFORM,
 TYPE, CONNECTED and READY. CONNECTED means a master accepts new sessions.
-A connected device is ready. READY means TCP reachability, not authentication.
+READY independently checks for a MySQL greeting, a PostgreSQL SSLRequest
+response or an SSH identification string (also for A2X). Probes do not log
+in, check an agent instance or execute SQL. Each protocol, host and port
+combination is probed once per listing, with up to eight probes in parallel.
+A one-second timeout counts as failure. Probes cut short by the shared
+1.5-second network budget remain unknown.
 Unknown is a dash (JSON null); success is green, failure red on a colour terminal.
 Listing performs bounded network probes but never opens a credential.
 Only --mobile includes saved mobile SQLite devices in table and JSON output.

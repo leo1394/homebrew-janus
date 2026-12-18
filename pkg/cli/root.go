@@ -1,17 +1,13 @@
 package cli
 
 import (
-    "context"
     "encoding/json"
     "errors"
     "fmt"
     "io"
-    "net"
     "os"
     "sort"
-    "strconv"
     "strings"
-    "time"
 
     "github.com/spf13/cobra"
     "golang.org/x/term"
@@ -56,7 +52,7 @@ func New(options Options) (*cobra.Command, error) {
     version := &cobra.Command{Use:"version",Short:"Print the build version, release date and repository.",Args:cobra.NoArgs,Example:"  janus version",RunE:func(cmd *cobra.Command,args []string)error{_,err:=io.WriteString(cmd.OutOrStdout(),metadata.VersionText());return err}}
     root.AddCommand(version,skillCommand())
     root.AddCommand(&cobra.Command{Use:"__manpage",Hidden:true,Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{_,err:=io.WriteString(cmd.OutOrStdout(),Manpage());return err}})
-    devices := &cobra.Command{Use:"devices",Short:"List saved SSH, PostgreSQL, MySQL and AI agent devices, optionally including mobile devices.",Long:"List device IDs, names, platform, type, reusable-connection and network status. Use --mobile to include Android, iOS and saved SQLite devices. Default: --list. JSON uses null for unknown. Listing may perform bounded network probes but never reads credentials or starts a master.",Args:cobra.NoArgs,Example:"  janus devices\n  janus devices --mobile\n  janus devices --json"}
+    devices := &cobra.Command{Use:"devices",Short:"List saved SSH, PostgreSQL, MySQL and AI agent devices, optionally including mobile devices.",Long:"List device IDs, names, platform, type, reusable-connection and network status. Use --mobile to include Android, iOS and saved SQLite devices. Default: --list. JSON uses null for unknown. CONNECTED reports local session reuse. READY checks for a MySQL greeting, a PostgreSQL SSLRequest response or an SSH banner (also for A2X). Probes share a 1.5s budget and never authenticate or execute SQL.",Args:cobra.NoArgs,Example:"  janus devices\n  janus devices --mobile\n  janus devices --json"}
     var asJSON, asList, includeMobile bool
     devices.Flags().BoolVar(&includeMobile,"mobile",false,"Include Android, iOS and saved mobile SQLite devices")
     devices.Flags().BoolVar(&asJSON,"json",false,"Print JSON (null means unknown)")
@@ -64,18 +60,7 @@ func New(options Options) (*cobra.Command, error) {
     devices.MarkFlagsMutuallyExclusive("json","list")
     devices.RunE = func(cmd *cobra.Command,args []string) error {
         rows,err:=s.List();if err!=nil{return err}
-        result:=make([]janus.Device,0,len(rows))
-        deadline,cancel:=context.WithTimeout(cmd.Context(),600*time.Millisecond);defer cancel()
-        for _,p:=range rows {
-            var live bool;var err error;if p.IsNetworkDatabase(){live,err=dbRuntime.Connected(deadline,p)}else{live,err=r.Connected(deadline,p)};if err!=nil{return err}
-            connected:=live
-            d:=janus.Device{ID:displayID(p.ID),Name:p.Name,Platform:p.DevicePlatform(),Type:p.DeviceType(),Connected:&connected}
-            if live { yes:=true;d.Ready=&yes } else if deadline.Err()==nil {
-                dial:=net.Dialer{Timeout:100*time.Millisecond};conn,err:=dial.DialContext(deadline,"tcp",net.JoinHostPort(p.Host,strconv.Itoa(p.Port)))
-                ready:=err==nil;if conn!=nil{conn.Close()};if deadline.Err()==nil{d.Ready=&ready}
-            }
-            result=append(result,d)
-        }
+        result,err:=networkDevices(cmd.Context(),rows,r,dbRuntime);if err!=nil{return err}
         if includeMobile{
             extra,e:=mobileRuntime.Run(cmd,mobileapi.Call{Method:"device.list",JSON:asJSON});if e!=nil{return e}
             seen:=map[string]bool{}

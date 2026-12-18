@@ -51,9 +51,11 @@ janus connect 'Build Server'
 ```
 
 The table contains `ID NAME PLATFORM TYPE CONNECTED READY`. SSH rows have
-`PLATFORM=terminal`, `TYPE=ssh`; `terminal` is not a command or alias. A live,
-reusable master shows green `✔︎` in both status columns. Confirmed failure is red
-`✘`, unknown is `-`; JSON uses booleans/null and no colour.
+`PLATFORM=terminal` and `TYPE=ssh`. The word `terminal` is a platform label.
+
+For network devices, `CONNECTED` reports whether a local connection can be reused. `READY` independently checks for a MySQL greeting, a PostgreSQL SSLRequest response or an SSH identification string for SSH and A2X. Probes never read credentials, log in, run SQL or check individual agent instances.
+
+Each listing checks each protocol, host and port combination once, with up to eight concurrent probes. A valid response within one second gives `✔︎`. A failed or timed-out probe gives `✘`. Probes cut short by the overall 1.5-second network budget show `-`. JSON uses `true`, `false` and `null` respectively.
 
 ## Architecture
 
