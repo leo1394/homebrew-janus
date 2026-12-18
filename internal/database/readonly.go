@@ -84,6 +84,10 @@ func ReadSQL(ctx context.Context,conn *sql.Conn,database,operation,table,stateme
         if err:=tx.QueryRowContext(ctx,"SELECT TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",database,table).Scan(&kind);err!=nil||kind!="BASE TABLE"{return empty,errors.New("base_table_required")}
     }
     values:=make([]any,len(args));for i,v:=range args{if n,ok:=v.(json.Number);ok{if integer,err:=strconv.ParseInt(string(n),10,64);err==nil{values[i]=integer}else{number,_:=strconv.ParseFloat(string(n),64);values[i]=number}}else{values[i]=v}}
+    return queryReadRows(ctx,tx,statement,values,maxRows)
+}
+func queryReadRows(ctx context.Context,tx *sql.Tx,statement string,values []any,maxRows int)(ReadResult,error){
+    empty:=ReadResult{}
     rows,err:=tx.QueryContext(ctx,statement,values...);if err!=nil{return empty,errors.New("sql_failed_not_retried")};defer rows.Close()
     cols,err:=rows.Columns();if err!=nil||len(cols)>1024{return empty,errors.New("result_limit_exceeded")}
     types,err:=rows.ColumnTypes();if err!=nil{return empty,errors.New("result_decode_failed")}

@@ -120,7 +120,7 @@ func(r *Runtime)agentMasterProfile(p janus.Profile,pending bool)(janus.Profile,b
     rows,err:=r.Store.List();if err!=nil{return p,pending,err}
     var agent *janus.Profile
     for _,row:=range rows{
-        if row.IsMySQL()||store.Target(row)!=store.Target(p)||row.CredentialSlot!=p.CredentialSlot{continue}
+        if row.IsNetworkDatabase()||store.Target(row)!=store.Target(p)||row.CredentialSlot!=p.CredentialSlot{continue}
         if row.DevicePlatform()=="terminal"&&row.DeviceType()=="ssh"{return row,false,nil}
         if row.IsAgent()&&(agent==nil||row.ID<agent.ID){copy:=row;agent=&copy}
     }

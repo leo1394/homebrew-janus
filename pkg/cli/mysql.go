@@ -23,37 +23,66 @@ import (
 
 func mysqlAccount(s store.Store,p janus.Profile)(store.Account,error){return s.Account(p.AccountID)}
 func connectMySQL(cmd *cobra.Command,r database.Runtime,p janus.Profile)error{
-    a,err:=mysqlAccount(r.Store,p);if err!=nil{return err};path,err:=r.Ensure(cmd.Context(),&p,a,false,false);if err!=nil{return reportMySQLStartup(cmd,err)};return mysqlProfileREPL(cmd,r,p,path)
+    a,err:=mysqlAccount(r.Store,p);if err!=nil{return err};path,err:=r.Ensure(cmd.Context(),&p,a,false,false);if err!=nil{return reportMySQLStartup(cmd,err)};c,id,err:=openMySQLClient(cmd.Context(),p,path);if err!=nil{return err};defer c.Close()
+    refreshMySQLList(cmd,r,p,path)
+    return mysqlProfileREPL(cmd,r,p,path,c,id)
 }
-func spawnMySQL(cmd *cobra.Command,r database.Runtime,args []string)error{
+func postgresAlias(s string)bool{return s=="postgresql"||s=="postgres"||s=="pg"}
+func spawnMySQL(cmd *cobra.Command,r database.Runtime,args []string)error{return spawnDatabase(cmd,r,args,"mysql")}
+func spawnDatabase(cmd *cobra.Command,r database.Runtime,args []string,provider string)error{
+    engine,defaultPort,description:="MySQL",3306,"Optional initial database; omit to connect without selecting one"
+    if provider=="postgresql"{engine,defaultPort,description="PostgreSQL",5432,"Initial database (default: login role, then postgres only if missing)"}
     var port int;var name,ca,tlsMode string;var noClient bool
-    sub:=&cobra.Command{Use:"mysql USER@HOST [flags]",Short:"Connect to MySQL with automatic TLS negotiation.",Long:"Authenticate and register or reuse a MySQL device, then ask whether to enter the SQL client. Enter, y or yes enters; n or no exits. Use --no-client to skip the SQL client prompt.\n\nNew devices verify TLS first. Confirm exceptions in the native window for this connection or remember them for this device. A changed certificate needs approval again. Saved devices reuse their settings. Pass --tls auto to try upgrading a saved plaintext device. Use --tls verify or --ca to require certificate validation.",Example:"  janus spawn mysql user@db.example.com -p 3306\n  janus spawn mysql user@db.example.com --ca /path/to/ca.pem\n  janus spawn mysql user@db.example.com --tls auto\n  janus spawn mysql user@db.example.com --tls verify\n  janus spawn mysql user@db.example.com --tls disabled\n  janus spawn mysql --no-client user@db.example.com -p 3306",Args:cobra.ExactArgs(1),SilenceUsage:true,SilenceErrors:true,RunE:func(sub *cobra.Command,args []string)error{
+    sub:=&cobra.Command{Use:"mysql USER@HOST [flags]",Short:"Connect to MySQL with automatic TLS negotiation.",Long:"Authenticate and register or reuse a MySQL device, then ask whether to enter the SQL client. Enter, y or yes enters; n or no exits. Use --no-client to skip the SQL client prompt.\n\nNew devices verify TLS first. Confirm exceptions in the native window for this connection or remember them for this device. A changed certificate needs approval again. Saved devices reuse their settings. Pass --tls auto to try upgrading a saved plaintext device. Use --tls verify or --ca to require certificate validation.",Example:"  janus spawn mysql user@db.example.com -p 3306\n  janus spawn mysql user@db.example.com -d app\n  janus spawn mysql user@db.example.com --ca /path/to/ca.pem\n  janus spawn mysql user@db.example.com --tls auto\n  janus spawn mysql user@db.example.com --tls verify\n  janus spawn mysql user@db.example.com --tls disabled\n  janus spawn mysql --no-client user@db.example.com -p 3306",Args:cobra.ExactArgs(1),SilenceUsage:true,SilenceErrors:true,RunE:func(sub *cobra.Command,args []string)error{
         at:=strings.LastIndex(args[0],"@");if at<=0{return errors.New("expected USER@HOST")};user,host:=args[0][:at],strings.Trim(args[0][at+1:],"[]")
+        implicit:=provider=="postgresql"&&!sub.Flags().Changed("database")
+        if implicit{name=user}else if sub.Flags().Changed("database")&&name==""{return errors.New("--database requires a nonempty database name")}
         pem:="";if ca!=""{f,err:=os.Open(ca);if err!=nil{return err};data,err:=io.ReadAll(io.LimitReader(f,65537));f.Close();if err!=nil||len(data)>65536{return errors.New("CA file is too large or unreadable")};pem=string(data)}
         if ca!=""&&pem==""{return errors.New("empty CA file")}
         if tlsMode=="auto"&&ca!=""{tlsMode="verify"}
-        if err:=database.ValidateTarget(database.Target{Host:host,User:user,Port:port,Database:name,CAPEM:pem,TLSMode:tlsMode});err!=nil{return err}
-        p,a,pending,err:=r.Store.PrepareMySQL(user,host,port,name,pem,tlsMode);if err!=nil{return err}
+        if err:=database.ValidateTarget(database.Target{Provider:provider,Host:host,User:user,Port:port,Database:name,CAPEM:pem,TLSMode:tlsMode});err!=nil{return err}
+        p,a,pending,err:=r.Store.PrepareDatabase(provider,user,host,port,name,pem,tlsMode);if err!=nil{return err}
         upgradeTLS:=sub.Flags().Changed("tls")&&tlsMode=="auto"&&p.DatabaseTLS=="disabled"
-        path,err:=r.Ensure(sub.Context(),&p,a,pending,upgradeTLS);if err!=nil{return reportMySQLStartup(sub,err)}
-        status:="Connected. Saved MySQL device reused.";if pending{status="Connected. MySQL device registered."}
+        path,err:=r.EnsureSpawn(sub.Context(),&p,a,pending,upgradeTLS,implicit);if err!=nil{return reportMySQLStartup(sub,err)}
+        var client *database.Client;var id string
+        if p.IsPostgreSQL(){refreshPGList(sub,r,p,path)}else{
+            if name!=""{
+                client,id,err=openMySQLClient(sub.Context(),p,path);if err!=nil{return err}
+                defer client.Close()
+            }
+            refreshMySQLList(sub,r,p,path)
+        }
+        status:="Connected. Saved "+engine+" device reused.";if pending{status="Connected. "+engine+" device registered."}
+        if implicit&&p.Database!=name{status="Login role database does not exist. Connected to PostgreSQL database postgres."}
         fmt.Fprintln(sub.ErrOrStderr(),terminal.New(sub.ErrOrStderr()).Success(status))
-        enter,err:=confirmMySQLClient(sub,noClient);if err!=nil{return err};if !enter{return nil}
-        return mysqlProfileREPL(sub,r,p,path)
+        enter,err:=confirmDatabaseClient(sub,noClient,engine);if err!=nil{return err};if !enter{return nil}
+        if p.IsPostgreSQL(){return postgresREPL(sub,r,p,path)}
+        if client==nil{
+            client,id,err=openMySQLClient(sub.Context(),p,path);if err!=nil{return err}
+            defer client.Close()
+        }
+        return mysqlProfileREPL(sub,r,p,path,client,id)
     }}
+    if provider=="postgresql"{
+        sub.Use="postgresql USER@HOST [flags]";sub.Aliases=[]string{"postgres","pg"}
+        sub.Short="Connect to a PostgreSQL database"
+        sub.Long="Register or reuse a PostgreSQL device. Aliases: postgres, pg. TLS is verified before any exception is offered. Use --no-client to skip the interactive prompt."
+        sub.Example="  janus spawn postgres analyst@db.example.com\n  janus spawn postgres analyst@db.example.com -d app\n  janus spawn pg analyst@db.example.com --database app"
+    }
     sub.Flags().BoolVar(&noClient,"no-client",false,"Authenticate and register or reuse the device without opening the SQL client")
-    sub.Flags().IntVarP(&port,"port","p",3306,"MySQL port")
-    sub.Flags().StringVar(&name,"database","","Optional initial database; omit to connect without selecting one")
+    sub.Flags().IntVarP(&port,"port","p",defaultPort,engine+" port")
+    sub.Flags().StringVarP(&name,"database","d","",description)
     sub.Flags().StringVar(&tlsMode,"tls","auto","TLS mode: auto (verify first and ask before exceptions), verify (strict) or disabled (unencrypted)")
     sub.Flags().StringVar(&ca,"ca","","PEM CA certificate; defaults to system trust")
-    sub.SetIn(cmd.InOrStdin());sub.SetOut(cmd.OutOrStdout());sub.SetErr(cmd.ErrOrStderr());sub.SetArgs(args);return commandError("janus spawn mysql",sub.ExecuteContext(cmd.Context()))
+    sub.SetIn(cmd.InOrStdin());sub.SetOut(cmd.OutOrStdout());sub.SetErr(cmd.ErrOrStderr());sub.SetArgs(args);return commandError("janus spawn "+provider,sub.ExecuteContext(cmd.Context()))
 }
 // Read exactly the answer line so piped SQL remains available to the REPL,
 // and keep the original file reader for interactive terminal detection.
-func confirmMySQLClient(cmd *cobra.Command,noClient bool)(bool,error){
+func confirmMySQLClient(cmd *cobra.Command,noClient bool)(bool,error){return confirmDatabaseClient(cmd,noClient,"MySQL")}
+func confirmDatabaseClient(cmd *cobra.Command,noClient bool,engine string)(bool,error){
     if noClient{return false,nil}
     for{
-        fmt.Fprint(cmd.ErrOrStderr(),"Enter the MySQL client? [Y/n]: ")
+        fmt.Fprint(cmd.ErrOrStderr(),"Enter the "+engine+" client? [Y/n]: ")
         var answer strings.Builder;var one [1]byte
         for{
             _,err:=io.ReadFull(cmd.InOrStdin(),one[:]);if err==io.EOF{return false,nil};if err!=nil{return false,err}
@@ -66,14 +95,25 @@ func confirmMySQLClient(cmd *cobra.Command,noClient bool)(bool,error){
         }
     }
 }
-func mysqlProfileREPL(cmd *cobra.Command,r database.Runtime,p janus.Profile,path string)error{
-    ctx,cancel:=context.WithCancel(cmd.Context());defer cancel()
-    if !mysqlProfileFresh(r.Store,p){go func(){if r.RefreshProfile(ctx,p,path,"","")==nil{_ = refreshAllDatabases(ctx,r.Store,r,p,path)}}()}
-    return mysqlREPL(cmd,path)
+func openMySQLClient(ctx context.Context,p janus.Profile,path string)(*database.Client,string,error){
+    c,err:=database.Dial(ctx,path);if err!=nil{return nil,"",err}
+    request:=database.Request{Method:"open"}
+    if p.Database!=""{request.Method="open-mysql";request.Database=p.Database}
+    reply,err:=c.Call(ctx,request)
+    if err!=nil{c.Close();return nil,"",err}
+    if reply.DeviceID!=p.ID||reply.Binding!=database.Binding(p)||reply.Session==nil||reply.Session.Database!=p.Database{
+        c.Close();return nil,"",errors.New("MySQL session binding mismatch")
+    }
+    return c,reply.Session.ID,nil
 }
-func mysqlREPL(cmd *cobra.Command,path string)error{
-    c,err:=database.Dial(cmd.Context(),path);if err!=nil{return err};defer c.Close()
-    reply,err:=c.Call(cmd.Context(),database.Request{Method:"open"});if err!=nil{return err};if reply.Session==nil{return errors.New("missing SQL session")};id:=reply.Session.ID
+func refreshMySQLList(cmd *cobra.Command,r database.Runtime,p janus.Profile,path string){
+    if err:=r.RefreshProfile(cmd.Context(),p,path,"","");err!=nil{
+        fmt.Fprintln(cmd.ErrOrStderr(),"Warning: MySQL database list was not refreshed. Retry with janus profile DEVICE_ID --refresh.")
+    }
+}
+func mysqlProfileREPL(cmd *cobra.Command,r database.Runtime,p janus.Profile,path string,c *database.Client,id string)error{
+    ctx,cancel:=context.WithCancel(cmd.Context());defer cancel()
+    if !mysqlProfileFresh(r.Store,p){go func(){_ = refreshAllDatabases(ctx,r.Store,r,p,path)}()}
     fmt.Fprintln(cmd.ErrOrStderr(),"MySQL session. End SQL with ';'. Use \\q to exit. Statements are never automatically retried.")
     scanner:=bufio.NewScanner(cmd.InOrStdin());scanner.Buffer(make([]byte,4096),256<<10);var statement strings.Builder
     interactive:=false;if f,ok:=cmd.InOrStdin().(*os.File);ok{interactive=term.IsTerminal(int(f.Fd()))}
@@ -102,13 +142,13 @@ func statementComplete(s string,sqlite bool)bool{
     };return quote==0&&!block&&last==';'
 }
 func addMySQLCommands(root *cobra.Command,r database.Runtime){
-    root.AddCommand(&cobra.Command{Use:"__mysql-owner",Hidden:true,Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{var start database.Startup;decoder:=json.NewDecoder(io.LimitReader(cmd.InOrStdin(),100<<10));decoder.DisallowUnknownFields();if err:=decoder.Decode(&start);err!=nil{return errors.New("invalid database startup")};if err:=r.RunOwner(cmd.Context(),start);err!=nil{if writeErr:=database.WriteStartupFailure(cmd.OutOrStdout(),err);writeErr!=nil{return writeErr};return &reportedBatchError{"database owner startup failed"}};return nil}})
-    session:=&cobra.Command{Use:"session",Short:"Manage MySQL, CLI provider and website authenticated sessions."}
+    root.AddCommand(&cobra.Command{Use:"__mysql-owner",Aliases:[]string{"__postgresql-owner"},Hidden:true,Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{var start database.Startup;decoder:=json.NewDecoder(io.LimitReader(cmd.InOrStdin(),100<<10));decoder.DisallowUnknownFields();if err:=decoder.Decode(&start);err!=nil{return errors.New("invalid database startup")};if err:=r.RunOwner(cmd.Context(),start);err!=nil{if writeErr:=database.WriteStartupFailure(cmd.OutOrStdout(),err);writeErr!=nil{return writeErr};return &reportedBatchError{"database owner startup failed"}};return nil}})
+    session:=&cobra.Command{Use:"session",Short:"Manage PostgreSQL, MySQL, CLI provider and website authenticated sessions."}
     var idleTimeout time.Duration
-    serve:=&cobra.Command{Use:"serve",Short:"Serve CLI identity and connected MySQL reads or database-authorized changes over stdio.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{return sessionserve.Serve(cmd.Context(),r.Store,r.Namespace,cmd.InOrStdin(),cmd.OutOrStdout(),idleTimeout)}}
+    serve:=&cobra.Command{Use:"serve",Short:"Serve CLI identity, read-only PostgreSQL and authorized MySQL operations over stdio.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{return sessionserve.Serve(cmd.Context(),r.Store,r.Namespace,cmd.InOrStdin(),cmd.OutOrStdout(),idleTimeout)}}
     serve.Flags().DurationVar(&idleTimeout,"idle-timeout",15*time.Minute,"Idle authorization timeout (5m to 1h); successful operations reset it")
     session.AddCommand(serve)
-    session.AddCommand(&cobra.Command{Use:"list",Short:"List managed MySQL, CLI provider and website sessions as JSON.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{return databaseSessionCommand(cmd,r,"list","")}})
+    session.AddCommand(&cobra.Command{Use:"list",Short:"List managed PostgreSQL, MySQL, CLI provider and website sessions as JSON.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{return databaseSessionCommand(cmd,r,"list","")}})
     for _,method:=range []string{"close","revoke"}{method:=method;session.AddCommand(&cobra.Command{Use:method+" SESSION_ID",Short:"Revoke a managed authorization and cancel pending operations; website login may remain active.",Args:cobra.ExactArgs(1),RunE:func(cmd *cobra.Command,args []string)error{return databaseSessionCommand(cmd,r,method,args[0])}})}
     root.AddCommand(session)
 }
@@ -128,7 +168,8 @@ func reportCertificateChecks(out io.Writer,style terminal.Style,diagnostic *data
         fmt.Fprintf(out,"  %s %-20s%s\n",mark,label,value)
     }
     row("TCP connection",database.CheckPassed,fmt.Sprintf("Connected on port %d",diagnostic.Target.Port),"")
-    row("MySQL handshake",database.CheckPassed,"Received","")
+    engine:="MySQL";if diagnostic.Target.Provider=="postgresql"{engine="PostgreSQL"}
+    row(engine+" handshake",database.CheckPassed,"Received","")
     row("TLS support",database.CheckPassed,"Available","")
     checks:=diagnostic.Certificate
     if checks==nil{checks=&database.CertificateChecks{}}
@@ -152,19 +193,20 @@ func reportCertificateChecks(out io.Writer,style terminal.Style,diagnostic *data
 func reportMySQLStartup(cmd *cobra.Command,err error)error{
     var failure *database.StartupError;if !errors.As(err,&failure){return err}
     out:=cmd.ErrOrStderr();style:=terminal.New(out);diagnostic:=failure.Diagnostic
+    engine:="MySQL";if diagnostic.Target.Provider=="postgresql"{engine="PostgreSQL"}
     switch diagnostic.Code{
     case "tls_certificate":reportCertificateChecks(out,style,diagnostic)
     case "tls_required":
         fmt.Fprintln(out,style.Failure("Connection failed: the saved or supplied certificate requires TLS."))
         fmt.Fprintln(out,"The server did not advertise TLS. Check the endpoint and server settings. Authentication was not attempted.")
     case "tls_handshake":
-        fmt.Fprintln(out,style.Failure("Connection failed: MySQL TLS handshake failed."))
+        fmt.Fprintln(out,style.Failure("Connection failed: "+engine+" TLS handshake failed."))
         fmt.Fprint(out,"\nNext steps:\n  Check the server TLS settings, supported protocols (TLS 1.2 or later) and server logs.\n")
     case "tls_unsupported":
-        fmt.Fprintln(out,style.Failure("Connection failed: the MySQL server does not support TLS."))
+        fmt.Fprintln(out,style.Failure("Connection failed: the "+engine+" server does not support TLS."))
         fmt.Fprint(out,"\nDiagnostics:\n")
         fmt.Fprintf(out,"  %s TCP connection   Connected on port %d\n",style.Success("✔︎"),diagnostic.Target.Port)
-        fmt.Fprintf(out,"  %s MySQL handshake  Received\n",style.Success("✔︎"))
+        fmt.Fprintf(out,"  %s "+engine+" handshake  Received\n",style.Success("✔︎"))
         fmt.Fprintf(out,"  %s TLS support      Not available\n",style.Failure("✘"))
         fmt.Fprintf(out,"  %s Authentication   Not attempted\n",style.Pending("—"))
         fmt.Fprint(out,"\nNext steps:\n  Enable TLS on the server (recommended), or explicitly allow\n  an unencrypted connection:\n\n")

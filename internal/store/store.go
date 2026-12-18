@@ -25,6 +25,7 @@ var idPattern = regexp.MustCompile(`^(terminal|agent|database):[0-9a-f]{8}-[0-9a
 
 type Store struct { Root string }
 type document struct {
+    DatabaseAliases []databaseAlias `json:"databaseAliases,omitempty"`
     Schema int `json:"schemaVersion"`
     Profiles []janus.Profile `json:"profiles"`
     Accounts []Account `json:"accounts,omitempty"`
@@ -38,9 +39,10 @@ func Default() (Store, error) {
 
 func Validate(p janus.Profile) error {
     if p.CredentialSlot!="" && !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(p.CredentialSlot) { return errors.New("invalid credential slot") }
-    if !hostPattern.MatchString(p.Host) || !userPattern.MatchString(p.User) || p.Port < 1 || p.Port > 65535 { return errors.New("invalid SSH user, host or port") }
-    if !p.IsAgent() && !p.IsMySQL() && (p.DevicePlatform()!="terminal" || p.DeviceType()!="ssh") { return errors.New("unsupported device platform/type") }
-    if p.IsMySQL(){
+    if !hostPattern.MatchString(p.Host) || !userPattern.MatchString(p.User) || p.Port < 1 || p.Port > 65535 { if p.IsNetworkDatabase(){return errors.New("invalid database user, host or port")};return errors.New("invalid SSH user, host or port") }
+    if !p.IsAgent() && !p.IsNetworkDatabase() && (p.DevicePlatform()!="terminal" || p.DeviceType()!="ssh") { return errors.New("unsupported device platform/type") }
+    if p.IsNetworkDatabase(){
+        if p.IsPostgreSQL()&&(len(p.Database)>63||strings.IndexFunc(p.Database,func(c rune)bool{return c<32||c==127})>=0){return errors.New("invalid PostgreSQL database name")}
         if p.DatabaseTLS!=""&&p.DatabaseTLS!="auto"&&p.DatabaseTLS!="verify"&&p.DatabaseTLS!="disabled"{return errors.New("invalid database TLS mode")};if p.DatabaseTLS=="disabled"&&p.DatabaseCA!=""{return errors.New("CA cannot be used with disabled TLS")}
         if p.DatabaseTLSPin!=""&&(p.DatabaseTLS!="auto"||p.DatabaseCA!=""||!mysqlPinPattern.MatchString(p.DatabaseTLSPin)){return errors.New("invalid database TLS fingerprint")}
         if !accountIDPattern.MatchString(p.AccountID)||len(p.Database)>64||strings.ContainsAny(p.Database,"\x00\r\n")||len(p.DatabaseCA)>65536{return errors.New("invalid database account or target")}
@@ -111,11 +113,15 @@ func (s Store) readDocument() (document, error) {
     ids, names, targets := map[string]bool{}, map[string]bool{}, map[string]bool{}
     for _, p := range doc.Profiles {
         if err := Validate(p); err != nil { return document{}, err }
-        if p.ID == "" || ids[p.ID] || names[strings.ToLower(p.Name)] || targets[deviceKey(p)] { return document{}, errors.New("duplicate or empty device identity") }
-        ids[p.ID] = true; names[strings.ToLower(p.Name)] = true; targets[deviceKey(p)] = true
+        key:=deviceKey(p)
+        if p.IsNetworkDatabase()&&p.Database!=""{key+=":legacy:"+p.Database}
+        if p.ID == "" || ids[p.ID] || names[strings.ToLower(p.Name)] || targets[key] { return document{}, errors.New("duplicate or empty device identity") }
+        ids[p.ID] = true; names[strings.ToLower(p.Name)] = true; targets[key] = true
     }
     if doc.Profiles == nil { doc.Profiles = []janus.Profile{} }
     if err:=validateAccounts(doc);err!=nil{return document{},err}
+    if err:=validateDatabaseAliases(doc);err!=nil{return document{},err}
+    normalizeDatabaseDevices(&doc)
     return doc, nil
 }
 
@@ -133,6 +139,15 @@ func (s Store) Save(profiles []janus.Profile) error {
 }
 func(s Store)saveDocument(doc document)error{
     normalizeAccounts(&doc)
+    normalizeDatabaseDevices(&doc)
+    if len(doc.DatabaseAliases)>0{
+        keep:=map[string]bool{}
+        for _,p:=range doc.Profiles{keep[p.ID]=true}
+        retained:=doc.DatabaseAliases[:0]
+        for _,alias:=range doc.DatabaseAliases{if keep[alias.DeviceID]{retained=append(retained,alias)}}
+        doc.DatabaseAliases=retained
+        if err:=validateDatabaseAliases(doc);err!=nil{return err}
+    }
     if err:=validateAccounts(doc);err!=nil{return err}
     if err := SecureDir(s.Root); err != nil { return err }
     data, err := json.MarshalIndent(doc, "", "  ")
@@ -147,7 +162,7 @@ func(s Store)saveDocument(doc document)error{
     dir, err := os.Open(s.Root); if err != nil { return err }; defer dir.Close(); return dir.Sync()
 }
 
-func deviceKey(p janus.Profile) string { if p.IsMySQL(){return "database:mysql:"+Target(p)+":"+p.Database+":"+p.AccountID};return p.DevicePlatform()+":"+p.DeviceType()+":"+Target(p)+":"+p.InstanceName }
+func deviceKey(p janus.Profile) string { if p.IsNetworkDatabase(){return "database:"+p.Type+":"+Target(p)};return p.DevicePlatform()+":"+p.DeviceType()+":"+Target(p)+":"+p.InstanceName }
 
 func (s Store) Add(user, host string, port int) (janus.Profile, bool, error) { return s.add(user,host,port,"","") }
 func (s Store) AddAgent(user, host string, port int, transport string) (janus.Profile, bool, error) {
@@ -165,7 +180,7 @@ func (s Store) add(user, host string, port int, transport,kind string) (janus.Pr
     if err := Validate(p); err != nil { return p, false, err }
     names := map[string]bool{}
     for i, existing := range rows {
-        if !existing.IsMySQL() && Target(existing)==Target(p){p.CredentialSlot=existing.CredentialSlot}
+        if !existing.IsNetworkDatabase() && Target(existing)==Target(p){p.CredentialSlot=existing.CredentialSlot}
         if deviceKey(existing) == deviceKey(p) {
             if existing.IsAgent() && (existing.AgentTransport!=transport || existing.Platform!="a2x" || existing.Type!=kind) {existing.AgentTransport=transport;existing.Platform="a2x";existing.Type=kind;rows[i]=existing;return existing,false,s.Save(rows)}
             return existing, false, nil
@@ -185,8 +200,9 @@ func (s Store) add(user, host string, port int, transport,kind string) (janus.Pr
 }
 
 func (s Store) Get(id string) (janus.Profile, error) {
-    rows, err := s.List(); if err != nil { return janus.Profile{}, err }
-    for _, p := range rows { if p.ID == id { return p, nil } }
+    doc, err := s.readDocument(); if err != nil { return janus.Profile{}, err }
+    for _,alias:=range doc.DatabaseAliases{if alias.ID==id{id=alias.DeviceID;break}}
+    for _, p := range doc.Profiles { if p.ID == id { return p.DeviceRecord(), nil } }
     return janus.Profile{}, errors.New("device was removed; refresh the selector")
 }
 
@@ -208,6 +224,25 @@ func (s Store) RenameLocked(id, name string) error {
     return s.Save(rows)
 }
 
+// RemovePostgres removes the selected Keychain item only when the last
+// device referencing it is removed. Cancellation keeps both records.
+func(s Store)RemovePostgres(id string,remove func(Account)error)error{
+    unlock,err:=s.Lock("registry");if err!=nil{return err};defer unlock()
+    doc,err:=s.readDocument();if err!=nil{return err}
+    for i,p:=range doc.Profiles{
+        if p.ID!=id||!p.IsPostgreSQL(){continue}
+        doc.Profiles=append(doc.Profiles[:i],doc.Profiles[i+1:]...)
+        for _,other:=range doc.Profiles{if other.AccountID==p.AccountID{return s.saveDocument(doc)}}
+        for j,a:=range doc.Accounts{
+            if a.ID!=p.AccountID{continue}
+            if err:=remove(a);err!=nil{return err}
+            doc.Accounts=append(doc.Accounts[:j],doc.Accounts[j+1:]...)
+            return s.saveDocument(doc)
+        }
+    }
+    return errors.New("PostgreSQL device no longer exists")
+}
+
 // Remove holds the registry lock through credential deletion. A failed deletion
 // leaves the profile for retry. It deliberately never invokes runtime disconnect.
 func (s Store) Remove(id string, deleteCredential func(janus.Profile) error) error {
@@ -215,9 +250,10 @@ func (s Store) Remove(id string, deleteCredential func(janus.Profile) error) err
     rows, err := s.List(); if err != nil { return err }
     for i, p := range rows {
         if p.ID != id { continue }
+        if p.IsPostgreSQL(){return errors.New("PostgreSQL removal requires device credential handling")}
         shared:=false
         for _,other:=range rows{if other.ID!=p.ID && sameCredential(other,p){shared=true;break}}
-        if !shared && !p.IsMySQL() {if err := deleteCredential(p); err != nil { return err }}
+        if !shared && !p.IsNetworkDatabase() {if err := deleteCredential(p); err != nil { return err }}
         if err := s.Save(append(rows[:i], rows[i+1:]...)); err != nil { return fmt.Errorf("credential deleted but device record could not be removed; retry remove: %w", err) }
         return nil
     }

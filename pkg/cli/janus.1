@@ -38,7 +38,10 @@ SQLite CONNECTED and READY mirror the phone identified by the saved mobileId.
 Both are unknown if the phone is absent from the list. These values do not
 indicate an open database session or permission to read the app's database.
 .TP
-.B profile [ID|NAME] [--mobile] [--json] [--refresh] [--database NAME] [--table NAME]
+.B profile [ID|NAME] [--mobile] [--json] [--refresh] [-d NAME|--database NAME] [--schema NAME] [--table NAME]
+Database devices are identified by engine, login, host and port. The
+instance directory summarizes access per database. Connection status is
+queried only on refresh. Use -d for details about one database.
 Read cached device observations without connecting. Refresh uses an authorized
 connection and native approval when required. MySQL database/table selection
 collects metadata only, never business rows. Failed refresh retains old data.
@@ -79,7 +82,20 @@ can enable individual DML statements. The --readonly flag prevents elevation.
 Connect rechecks the saved instance. Profile reads cached schema offline.
 Disconnect revokes the session. Remove forgets local registration only.
 .TP
-.B spawn mysql USER@HOST [-p 3306] [--database NAME] [--ca FILE] [--tls auto|verify|disabled] [--no-client]
+.B spawn postgresql USER@HOST [-p 5432] [-d NAME|--database NAME] [--ca FILE] [--tls auto|verify|disabled] [--no-client]
+Aliases are pg and postgres. Without -d or --database, try the login role's
+database first. Only a missing database (SQLSTATE 3D000) triggers one attempt
+at postgres. Explicit database names never fall back.
+The login, host and port identify one device with one Keychain credential.
+The database selection applies only to the connection.
+TLS auto verifies first and asks before exceptions. Use verify or a CA for strict TLS.
+End one statement with a semicolon. Use \el, \edn, \edt, \edv, \ed [schema.]table,
+\edu, \ex, \e? and \eq. Use \ec NAME outside a transaction to switch to an accessible
+database on this device. Profile supports --schema and --table.
+Agent sessions reuse a connected owner for sql.inspect and restricted sql.query
+only in the selected connected database and selected schema (default public).
+.TP
+.B spawn mysql USER@HOST [-p 3306] [-d NAME|--database NAME] [--ca FILE] [--tls auto|verify|disabled] [--no-client]
 New devices verify TLS first. Auto asks for native confirmation before trusting
 a server certificate fingerprint or allowing plaintext if TLS is unavailable.
 Verify the SHA-256 fingerprint independently. Remember saves the decision after
@@ -94,7 +110,7 @@ password before selecting it and revoking old SQL sessions. --remove ID|NAME
 removes an unreferenced account and its selected Keychain item.
 .TP
 .B session list|close|revoke [SESSION_ID]
-List managed MySQL sessions as JSON, or terminate a specified session. These
+List managed PostgreSQL and MySQL sessions as JSON, or terminate a specified session. These
 commands do not enumerate existing SSH or A2X sessions.
 .TP
 .B spawn agent USER@HOST [-p 7263] [--agent-transport subsystem|stdio] [--share-mcp FILE]
@@ -102,8 +118,16 @@ Register an AI agent device and create a new Agenux session. Default transport:
 SSH subsystem agenux. The explicit stdio option uses a fixed launcher: find
 agenux in PATH, otherwise use $HOME/.local/bin/agenux, always with argument stdio.
 .TP
-.B connect [ID|NAME] [--mobile] [--empty] [--share-mcp FILE]
+.B connect [ID|NAME] [-d NAME|--database NAME] [--mobile] [--empty] [--share-mcp FILE]
 Choose the connection adapter from the device platform and type.
+MySQL and PostgreSQL share a device ID across databases for each login
+within the same engine, host and port. Use -d to select the initial database.
+MySQL starts without a database by default. USE changes only this session.
+For PostgreSQL, when -d is omitted, query
+the live CONNECT list and open the sole database or show a searchable picker.
+In non-interactive mode, use -d when several databases are available.
+Successful spawn, connect and \ec operations refresh the profile database list,
+including explicit selections and reused connections.
 --mobile includes discovered mobile devices in the picker. Android uses a targeted
 adb shell; iOS interactive connections are unsupported. Do not combine --mobile
 with agent-only options.
@@ -131,7 +155,7 @@ Omit the target to select an eligible device or account. Replacement verificatio
 and preservation of previous credentials are unchanged.
 .TP
 .B credential --rotate [ID|NAME]
-Accept an account or device ID/name. MySQL devices resolve to their linked account.
+Accept an account or device ID/name. PostgreSQL and MySQL devices resolve to their linked account.
 For SSH and Agent devices, enroll a separate SSH credential using native UI. Verify it using a
 separate SSH master before switching the saved credential reference. Preserve
 the old Keychain item and active sessions. Failed attempts do not change the
@@ -146,8 +170,8 @@ Unmatched devices or failures do not stop the batch.
 .B remove [ID|NAME ...]
 Accept account or device IDs/names. Accounts must be unreferenced; their selected
 Keychain credential is deleted. Ambiguous names require a full ID.
-For devices, delete the profile and its exact SSH Keychain credential. MySQL accounts remain;
-use credential --remove after removing all device references. Active connections continue.
+For devices, delete the profile and its exact SSH Keychain credential. Removing the last PostgreSQL device for a login also removes the account and its selected Keychain item after approval. MySQL accounts remain.
+Use credential --remove after removing all MySQL device references. Active connections continue.
 If another saved device uses the same SSH account, host and port, retain the
 shared credential until the last such device is removed.
 If credential deletion fails, retain the device for retry.
@@ -174,7 +198,7 @@ Print exactly two lines: build version/date and repository URL.
 Register the Janus skill in user skill directories for supported agents found on PATH. Existing custom skills are preserved.
 .TP
 .B skill guide
-Print the installed version's workflow for SSH, MySQL and provider sessions.
+Print the installed version's workflow for SSH, PostgreSQL, MySQL and provider sessions.
 .TP
 .B completion bash|zsh|fish
 Generate completion for the chosen shell. Device candidates use read-only metadata.

@@ -68,7 +68,7 @@ func(r *Runtime)CollectProfile(ctx context.Context,p janus.Profile)error{
 // SSH replaces the CLI process for terminal handoff. A bounded child owns the
 // separate metadata channel; its output never reaches the user's terminal.
 func(r *Runtime)startProfile(p janus.Profile){
-    if r.Run!=nil||p.IsAgent()||p.IsMySQL()||deviceprofile.Fresh(r.Store,p,"resources"){return}
+    if r.Run!=nil||p.IsAgent()||p.IsNetworkDatabase()||deviceprofile.Fresh(r.Store,p,"resources"){return}
     executable,err:=os.Executable();if err!=nil{return}
     cmd:=exec.Command(executable,"__profile-ssh",p.ID);cmd.SysProcAttr=&syscall.SysProcAttr{Setsid:true}
     if err:=cmd.Start();err==nil{go cmd.Wait()}

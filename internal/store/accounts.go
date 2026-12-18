@@ -26,7 +26,7 @@ func normalizeAccounts(doc *document){
     for i:=range doc.Accounts{a:=&doc.Accounts[i];if a.CredentialID==""{a.CredentialID=a.ID};a.ID=CanonicalAccountID(a.ID)
         // Older CLI accounts used a provider name as their header namespace.
         // Retain their IDs, but never reuse a password without a host binding.
-        if a.Provider!="mysql"&&a.Provider!="website"&&a.Provider!=IAMProvider&&a.IAMNamespace==""&&iamNamespacePattern.MatchString(a.Provider)&&strings.HasPrefix(a.Host,"iam."+a.Provider+".")&&a.Name==a.Provider+":"+a.Environment+":"+a.User{
+        if a.Provider!="mysql"&&a.Provider!="postgresql"&&a.Provider!="website"&&a.Provider!=IAMProvider&&a.IAMNamespace==""&&iamNamespacePattern.MatchString(a.Provider)&&strings.HasPrefix(a.Host,"iam."+a.Provider+".")&&a.Name==a.Provider+":"+a.Environment+":"+a.User{
             a.IAMNamespace=a.Provider;a.Provider=IAMProvider;a.Name=iamAccountName(*a);a.IAMNeedsRotation=true
         }
         if a.Provider=="website"{origin,host,port,err:=WebsiteOrigin(a.LoginURL);if err==nil&&origin==a.WebsiteOrigin&&host==a.Host&&port==a.Port{a.LoginURL,_=WebsiteLoginURL(a.LoginURL)}}
@@ -36,7 +36,7 @@ func normalizeAccounts(doc *document){
 func identityKey(id string)string{parts:=strings.SplitN(strings.TrimPrefix(id,"janusacc-"),":",2);return strings.ReplaceAll(parts[len(parts)-1],"-","")}
 
 func sameCredential(a,b janus.Profile)bool{
-    if a.IsMySQL()||b.IsMySQL(){return a.IsMySQL()&&b.IsMySQL()&&a.AccountID==b.AccountID}
+    if a.IsNetworkDatabase()||b.IsNetworkDatabase(){return a.IsNetworkDatabase()&&b.IsNetworkDatabase()&&a.Type==b.Type&&a.AccountID==b.AccountID}
     return Target(a)==Target(b)
 }
 
@@ -67,7 +67,7 @@ func validateAccounts(doc document)error{
     ids:=map[string]Account{};names:=map[string]bool{};all:=map[string]bool{}
     for _,p:=range doc.Profiles{k:=identityKey(p.ID);if all[k]{return errors.New("duplicate device/account ID")};all[k]=true}
     for _,a:=range doc.Accounts{
-        if (a.CredentialID!=""&&!accountIDPattern.MatchString(a.CredentialID))||!accountIDPattern.MatchString(a.ID)||(a.Provider!="mysql"&&a.Provider!=IAMProvider&&a.Provider!="website")||!hostPattern.MatchString(a.Host)||!(a.Provider=="website"&&validWebsiteUser(a.User)||a.Provider!="website"&&userPattern.MatchString(a.User))||a.Port<1||a.Port>65535||a.Revision<1||strings.TrimSpace(a.Name)==""||len(a.Name)>800||strings.ContainsAny(a.Name,"\x00\r\n\t\x1b"){return errors.New("invalid account metadata")}
+        if (a.CredentialID!=""&&!accountIDPattern.MatchString(a.CredentialID))||!accountIDPattern.MatchString(a.ID)||(a.Provider!="mysql"&&a.Provider!="postgresql"&&a.Provider!=IAMProvider&&a.Provider!="website")||!hostPattern.MatchString(a.Host)||!(a.Provider=="website"&&validWebsiteUser(a.User)||a.Provider!="website"&&userPattern.MatchString(a.User))||a.Port<1||a.Port>65535||a.Revision<1||strings.TrimSpace(a.Name)==""||len(a.Name)>800||strings.ContainsAny(a.Name,"\x00\r\n\t\x1b"){return errors.New("invalid account metadata")}
         if a.Provider==IAMProvider{if !a.ValidIAMBinding(){return errors.New("invalid IAM account binding")}}else if a.Environment!=""||a.IAMNamespace!=""||a.IAMNeedsRotation{return errors.New("IAM metadata on non-IAM account")}
         if a.Provider=="website"{
             u,urlErr:=url.Parse(a.LoginURL);if urlErr!=nil||u.RawQuery!=""||u.Fragment!=""||a.CandidateCredentialID!=""&&a.CandidateCredentialID==a.CredentialID{return errors.New("invalid website login metadata")}
@@ -76,21 +76,31 @@ func validateAccounts(doc document)error{
         k:=identityKey(a.ID);if all[k]{return errors.New("duplicate device/account ID")};all[k]=true
         if _,ok:=ids[a.ID];ok||names[strings.ToLower(a.Name)]{return errors.New("duplicate account identity")};ids[a.ID]=a;names[strings.ToLower(a.Name)]=true
     }
-    for _,p:=range doc.Profiles{if p.IsMySQL(){a,ok:=ids[p.AccountID];if !ok||a.Provider!="mysql"||a.Host!=p.Host||a.Port!=p.Port||a.User!=p.User{return errors.New("database account binding mismatch")}}}
+    for _,p:=range doc.Profiles{if p.IsNetworkDatabase(){a,ok:=ids[p.AccountID];if !ok||a.Provider!=p.Type||a.Host!=p.Host||a.Port!=p.Port||a.User!=p.User{return errors.New("database account binding mismatch")}}}
     return nil
 }
 func(s Store)Accounts()([]Account,error){doc,err:=s.readDocument();if doc.Accounts==nil{doc.Accounts=[]Account{}};return doc.Accounts,err}
 
 // PrepareMySQL is inert: authentication must succeed before RegisterMySQL.
 func(s Store)PrepareMySQL(user,host string,port int,database,ca string,tlsMode ...string)(janus.Profile,Account,bool,error){
+    return s.PrepareDatabase("mysql",user,host,port,database,ca,tlsMode...)
+}
+func(s Store)PrepareDatabase(provider,user,host string,port int,database,ca string,tlsMode ...string)(janus.Profile,Account,bool,error){
+    if provider!="mysql"&&provider!="postgresql"{return janus.Profile{},Account{},false,errors.New("unsupported database engine")}
     doc,err:=s.readDocument();if err!=nil{return janus.Profile{},Account{},false,err}
-    host=strings.ToLower(host);a:=Account{Provider:"mysql",Host:host,Port:port,User:user,Name:user+"@"+host,Revision:1}
+    host=strings.ToLower(host);a:=Account{Provider:provider,Host:host,Port:port,User:user,Name:user+"@"+host,Revision:1}
     for _,saved:=range doc.Accounts{if saved.Provider==a.Provider&&saved.Host==host&&saved.Port==port&&saved.User==user{a=saved;break}}
     if a.ID==""{a.ID,err=newAccountID();if err!=nil{return janus.Profile{},a,false,err};a.CredentialID=initialCredentialID(a.ID)}
-    p:=janus.Profile{Host:host,User:user,Port:port,Database:database,DatabaseCA:ca,AccountID:a.ID,Platform:"database",Type:"mysql",Name:"mysql:"+user+"@"+host,PersistSeconds:900}
+    p:=janus.Profile{Host:host,User:user,Port:port,Database:database,DatabaseCA:ca,AccountID:a.ID,Platform:"database",Type:provider,PersistSeconds:900}
+    p.Name=Target(p)
     if len(tlsMode)>0&&tlsMode[0]!="verify"{p.DatabaseTLS=tlsMode[0]}
     if err:=Validate(p);err!=nil{return p,a,false,err}
+    var matches int
+    for _,saved:=range doc.Profiles{if deviceKey(saved)==deviceKey(p){matches++}}
+    if matches>1{return p,a,false,errors.New("conflicting saved database devices for this login; check TLS and credential settings and connect by device ID")}
     for _,saved:=range doc.Profiles{if deviceKey(saved)==deviceKey(p){
+        if saved.AccountID!=a.ID{return p,a,false,errors.New("database account binding changed")}
+        saved.Database=database
         if p.DatabaseTLS=="auto"&&ca==""{return saved,a,false,nil}
         if saved.DatabaseCA!=ca||saved.DatabaseTLS!=p.DatabaseTLS{return p,a,false,errors.New("saved TLS configuration differs; use the saved device")}
         return saved,a,false,nil
@@ -99,28 +109,40 @@ func(s Store)PrepareMySQL(user,host string,port int,database,ca string,tlsMode .
     p.ID=fmt.Sprintf("database:%x-%x-%x-%x-%x",id[:4],id[4:6],id[6:8],id[8:10],id[10:]);return p,a,true,nil
 }
 func(s Store)RegisterMySQL(p janus.Profile,a Account)(janus.Profile,error){
-    if !p.IsMySQL(){return p,errors.New("not a database device")};if err:=Validate(p);err!=nil{return p,err}
+    if !p.IsMySQL(){return p,errors.New("not a MySQL device")}
+    return s.RegisterDatabase(p,a)
+}
+func(s Store)RegisterDatabase(p janus.Profile,a Account)(janus.Profile,error){
+    if !p.IsNetworkDatabase()||p.Type!=a.Provider||p.AccountID!=a.ID||Target(p)!=fmt.Sprintf("%s@%s:%d",a.User,a.Host,a.Port){return p,errors.New("database account binding mismatch")};if err:=Validate(p);err!=nil{return p,err}
     unlock,err:=s.Lock("registry");if err!=nil{return p,err};defer unlock()
     doc,err:=s.readDocument();if err!=nil{return p,err}
     names:=map[string]bool{}
     for _,row:=range doc.Profiles{if row.ID==p.ID||deviceKey(row)==deviceKey(p){return p,errors.New("device already registered; select it again")};names[strings.ToLower(row.Name)]=true}
+    for _,alias:=range doc.DatabaseAliases{names[strings.ToLower(alias.Name)]=true}
     if len(doc.Profiles)>=2000{return p,errors.New("device limit reached")}
     found:=false;accountNames:=map[string]bool{}
     for _,row:=range doc.Accounts{accountNames[strings.ToLower(row.Name)]=true;if row.ID==a.ID{if row!=a{return p,errors.New("account changed during authentication")};found=true}else if row.Provider==a.Provider&&row.Host==a.Host&&row.Port==a.Port&&row.User==a.User{return p,errors.New("account registered concurrently; retry")}}
     if !found{base:=a.Name;for n:=2;accountNames[strings.ToLower(a.Name)];n++{a.Name=fmt.Sprintf("%s (%d)",base,n)};doc.Accounts=append(doc.Accounts,a)}
     base:=p.Name;for n:=2;names[strings.ToLower(p.Name)];n++{p.Name=fmt.Sprintf("%s (%d)",base,n)}
-    doc.Profiles=append(doc.Profiles,p);return p,s.saveDocument(doc)
+    doc.Profiles=append(doc.Profiles,p.DeviceRecord());return p,s.saveDocument(doc)
 }
 
 // Persist only the transport approved for this exact device, after authentication.
 func(s Store)SaveMySQLTransport(before janus.Profile,account Account,mode,pin string)(janus.Profile,error){
+    if !before.IsMySQL(){return before,errors.New("not a MySQL device")}
+    return s.SaveDatabaseTransport(before,account,mode,pin)
+}
+func(s Store)SaveDatabaseTransport(before janus.Profile,account Account,mode,pin string)(janus.Profile,error){
     after:=before;after.DatabaseTLS=mode;after.DatabaseTLSPin=pin
-    if !before.IsMySQL()||before.AccountID!=account.ID||before.DatabaseCA!=""||(before.DatabaseTLS!="auto"&&before.DatabaseTLS!="disabled")||(mode!="auto"&&mode!="disabled")||(before.DatabaseTLSPin!=""&&pin==""){return before,errors.New("invalid database transport change")}
+    if !before.IsNetworkDatabase()||before.Type!=account.Provider||before.AccountID!=account.ID||before.DatabaseCA!=""||(before.DatabaseTLS!="auto"&&before.DatabaseTLS!="disabled")||(mode!="auto"&&mode!="disabled")||(before.DatabaseTLSPin!=""&&pin==""){return before,errors.New("invalid database transport change")}
     if err:=Validate(after);err!=nil{return before,err}
     unlock,err:=s.Lock("registry");if err!=nil{return before,err};defer unlock()
     doc,err:=s.readDocument();if err!=nil{return before,err}
     for _,a:=range doc.Accounts{if a==account{
-        for i,p:=range doc.Profiles{if p==before{doc.Profiles[i]=after;return after,s.saveDocument(doc)}}
+        for i,p:=range doc.Profiles{if p.DeviceRecord()==before.DeviceRecord(){
+            doc.Profiles[i].DatabaseTLS=mode;doc.Profiles[i].DatabaseTLSPin=pin
+            return after,s.saveDocument(doc)
+        }}
     }}
     return before,errors.New("database or account changed during authentication")
 }
@@ -141,7 +163,7 @@ func(e *AccountReferencedError)Error()string{
 }
 func(s Store)RemoveAccount(id string,remove func(Account)error)error{
     unlock,err:=s.Lock("registry");if err!=nil{return err};defer unlock();doc,err:=s.readDocument();if err!=nil{return err}
-    kind:="saved";for _,a:=range doc.Accounts{if a.ID==id{kind=a.Provider;if kind=="mysql"{kind="MySQL"};break}}
+    kind:="saved";for _,a:=range doc.Accounts{if a.ID==id{kind=a.Provider;if kind=="mysql"{kind="MySQL"};if kind=="postgresql"{kind="PostgreSQL"};break}}
     references:=[]janus.Profile{};for _,p:=range doc.Profiles{if p.AccountID==id{references=append(references,p)}}
     if len(references)>0{return &AccountReferencedError{Kind:kind,Devices:references}}
     for i,a:=range doc.Accounts{if a.ID==id{if err:=remove(a);err!=nil{return err};doc.Accounts=append(doc.Accounts[:i],doc.Accounts[i+1:]...);return s.saveDocument(doc)}};return errors.New("unknown account")

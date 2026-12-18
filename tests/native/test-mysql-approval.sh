@@ -17,6 +17,11 @@ precondition(read == "连接 MySQL 设备“test_db”\n当前连接默认允许
 precondition(mysqlApprovalReason(binding, nil, database: "", access: "", idle: "").contains(binding))
 for chinese in [true, false] {
     useChinese = chinese
+    let pgName = mysqlDeviceName(["provider": "postgresql", "deviceName": "pg_demo"])
+    let pg = postgresApprovalReason(binding, pgName)
+    precondition(pg.contains("PostgreSQL") && pg.contains("pg_demo") && !pg.contains(binding))
+    precondition(pg.contains(chinese ? "当前数据库" : "this database"))
+    precondition(postgresApprovalReason(binding, nil).contains(binding))
     let write = mysqlApprovalReason(binding, name, database: "reports", access: "write", idle: "15")
     let scoped = mysqlApprovalReason(binding, name, database: "reports", access: "read", idle: "15")
     for reason in [write, scoped] {
@@ -27,6 +32,6 @@ for chinese in [true, false] {
     precondition(write.contains(chinese ? "增删改" : "DELETE") && write.contains(chinese ? "表结构" : "ALTER TABLE"))
     precondition(scoped.contains(chinese ? "仅可读取" : "Read-only"))
 }
-print("PASS: MySQL connection and scoped approval prompts")
+print("PASS: PostgreSQL and MySQL connection and scoped approval prompts")
 SWIFT
 } | swift -module-cache-path "$ROOT/build/module-cache" -

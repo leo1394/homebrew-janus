@@ -66,6 +66,13 @@ func (p Profile) DeviceType() string { if p.Platform=="ai"&&p.Type=="agent"{retu
 type AgentMFATarget struct { Target string; Type string; InstanceName string }
 
 func (p Profile) IsSQLite() bool { return p.Platform=="database" && p.Type=="sqlite" }
+func (p Profile) IsPostgreSQL() bool { return p.Platform=="database" && p.Type=="postgresql" }
+// DeviceRecord excludes the database selected for one connection.
+func (p Profile) DeviceRecord() Profile {
+    if p.IsNetworkDatabase(){p.Database=""}
+    return p
+}
+func (p Profile) IsNetworkDatabase() bool { return p.IsMySQL() || p.IsPostgreSQL() }
 func (p Profile) IsMySQL() bool { return p.Platform=="database" && p.Type=="mysql" }
 
 // PlatformOrder is shared by device lists, selectors and completion candidates.

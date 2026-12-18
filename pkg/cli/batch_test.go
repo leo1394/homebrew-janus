@@ -73,8 +73,9 @@ func TestRemoveDevicesBeforeAccountsAndKeepReferenceProtection(t *testing.T){
         s:=store.Store{Root:filepath.Join(t.TempDir(),"base")}
         first,a,_,err:=s.PrepareMySQL("fixture","db.example",3306,"first","");if err!=nil{t.Fatal(err)}
         first,err=s.RegisterMySQL(first,a);if err!=nil{t.Fatal(err)}
-        second,b,_,err:=s.PrepareMySQL("fixture","db.example",3306,"second","");if err!=nil{t.Fatal(err)}
-        second,err=s.RegisterMySQL(second,b);if err!=nil{t.Fatal(err)}
+        // Older per-database entries with different TLS policies must stay separate.
+        second:=first;second.ID="database:22222222-3333-4444-5555-666666666666";second.Name="second";second.Database="second";second.DatabaseTLS="disabled"
+        if err=s.Save([]janus.Profile{first,second});err!=nil{t.Fatal(err)}
         account:=janus.Profile{ID:a.ID,Name:a.Name,Platform:"credential",Type:"mysql"}
         rows:=[]janus.Profile{first,second,account};args:=[]string{account.ID,first.ID,account.Name}
         if scenario!="reference-unselected"{args=append(args,second.ID)}

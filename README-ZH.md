@@ -4,7 +4,7 @@
 
 # Janus Confidential CLI
 
-通过原生身份验证，统一管理 SSH 主机、MySQL 数据库、远程 AI Agent 与已接入的 Agent CLI 账户。
+通过原生身份验证，统一管理 SSH 主机、PostgreSQL、MySQL 数据库、远程 AI Agent 与已接入的 Agent CLI 账户。
 
 - **Janus Confidential CLI 不保存任何密码，密码仅安全存放在 macOS 钥匙串中。** 设备配置只包含连接信息。
 - **更安全地管理 Agent CLI 账户。** 密码在 Janus 原生窗口输入，无需在 AI 对话中提供；通过钥匙串保存和授权会话使用，大幅降低凭据泄漏风险。
@@ -74,7 +74,7 @@ Janus 在 macOS 上运行。从左侧的调用方出发，沿紫色箭头可以�
 | [SSH 终端](internal/ssh/runtime.go) | 复用 OpenSSH 主连接，普通交互会话将终端交给系统 SSH。`disconnect` 停止接收新会话，已有通道可继续。 |
 | [个人 Agent 会话](pkg/cli/agent.go) | [SSH 子通道](internal/ssh/subsystem.go)通过 subsystem 或 stdio 接入 Agenux。[桌面桥接](pkg/cli/desktop_bridge.go)以逐行 JSON 传递事件。独占会话的[恢复凭据](pkg/cli/session_keychain.go)按设备、实例、主体和会话隔离。[本机 MCP 工具](internal/mcpshare/)需显式允许。 |
 | [委派任务](pkg/cli/agent_service.go) | `janus agent service` 维持一条已认证连接，[分别监听](internal/agentservice/service.go)所有者与委派方套接字。`janus agent a2x` 将一份已有授权映射为[本机 A2A 接口](internal/a2ahttp/)。Agenux 校验授权和任务归属。授权 ID 与会话 ID 用途不同。 |
-| [托管会话](internal/sessionserve/serve.go) | `session serve` 按资源分派到 [CLI 身份服务](internal/cliprovider/)或 [MySQL](internal/sessionserve/mysql.go)。读取复用已连接的 MySQL 服务，写入需要另行批准并限定数据库。授权随调用连接结束、超时或撤销而失效。 |
+| [托管会话](internal/sessionserve/serve.go) | `session serve` 按资源分派到 [CLI 身份服务](internal/cliprovider/)或 [PostgreSQL 和 MySQL](internal/sessionserve/mysql.go)。读取复用已连接的数据库服务，仅 MySQL 支持写入，需要另行批准并限定数据库。授权随调用连接结束、超时或撤销而失效。 |
 | [移动应用 SQLite](internal/mobilesqlite/session.go) | 按库选择 Flutter 调试桥、Android 执行器或一致性快照。默认只读，只有符合条件的 Android 原生连接可经额外审批写入。此路径不对 `session serve` 开放。 |
 | [浏览器扩展](browser-extension/) | Chrome 或 Edge 通过 [Native Messaging](pkg/cli/browser.go) 启动[本机宿主](internal/website/host.go)，按站点和页面核验填表请求。扩展在页面内填写表单。 |
 
@@ -109,17 +109,18 @@ Agent 设备显示为 `PLATFORM=a2x`，类型由远端服务确认。
 
 <table>
 <tr><th width="320">命令</th><th>用途</th></tr>
-<tr><td><code>devices&nbsp;[--list|--json]&nbsp;[--mobile]</code></td><td>默认列出 SSH、MySQL 和 Agent 设备。加上 <code>--mobile</code> 才会同时显示 Android、iOS 和已登记的 SQLite 设备。</td></tr>
+<tr><td><code>devices&nbsp;[--list|--json]&nbsp;[--mobile]</code></td><td>默认列出 SSH、PostgreSQL、MySQL 和 Agent 设备。加上 <code>--mobile</code> 才会同时显示 Android、iOS 和已登记的 SQLite 设备。</td></tr>
 <tr><td><code>spawn&nbsp;USER@HOST&nbsp;[-p&nbsp;PORT]</code></td><td>登记新设备，或连接已有设备</td></tr>
+<tr><td><code>spawn&nbsp;pg&nbsp;USER@HOST</code></td><td>登记 PostgreSQL 设备并进入交互终端</td></tr>
 <tr><td><code>spawn&nbsp;mysql&nbsp;USER@HOST</code></td><td>登记 MySQL 目标与账户，验证 TLS 后进入 SQL 会话</td></tr>
 <tr><td><code>spawn&nbsp;agent&nbsp;USER@HOST</code></td><td>登记并连接远程 Agent</td></tr>
-<tr><td><code>connect&nbsp;[ID|NAME]&nbsp;[--empty]</code></td><td>连接 SSH、MySQL 或 Agent；缺省进入设备选择器</td></tr>
+<tr><td><code>connect&nbsp;[ID|NAME]&nbsp;[--empty]</code></td><td>连接 SSH、PostgreSQL、MySQL 或 Agent；缺省进入设备选择器</td></tr>
 <tr><td><code>disconnect&nbsp;[ID|NAME&nbsp;...]</code></td><td>停止主连接复用，保留活动 session；缺省进入选择器</td></tr>
 <tr><td><code>bridge&nbsp;[ID|NAME]</code></td><td>通过逐行 JSON 为桌面客户端桥接已认证的 A2X/Pi 会话；缺省目标时列出 Agent 设备</td></tr>
-<tr><td><code>remove&nbsp;[ID|NAME&nbsp;...]</code></td><td>缺省时多选设备或账户；拒绝同名歧义及删除被引用账户；删除 MySQL 设备仍保留账户</td></tr>
-<tr><td><code>credential&nbsp;--rotate&nbsp;ID|NAME</code></td><td>通过原生窗口验证并切换 SSH 或 MySQL 凭据，保留旧条目</td></tr>
+<tr><td><code>remove&nbsp;[ID|NAME&nbsp;...]</code></td><td>缺省时多选设备或账户；拒绝同名歧义及删除被引用账户；删除 MySQL 设备保留账户，删除 PostgreSQL 设备需确认移除其凭据</td></tr>
+<tr><td><code>credential&nbsp;--rotate&nbsp;ID|NAME</code></td><td>通过原生窗口验证并切换 SSH、PostgreSQL 或 MySQL 凭据，保留旧条目</td></tr>
 <tr><td><code>credential&nbsp;[--json]</code></td><td>列出账户；--edit 验证并更换密码，--remove 删除未被设备引用的账户</td></tr>
-<tr><td><code>session&nbsp;list|close|revoke</code></td><td>查看或终止受管理的 MySQL 会话</td></tr>
+<tr><td><code>session&nbsp;list|close|revoke</code></td><td>查看或终止受管理的 PostgreSQL 和 MySQL 会话</td></tr>
 <tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>修改设备显示名，忽略大小写判重。SQLite 文件名不变。含空格的旧名称需加引号，新名称可用多个单词。</td></tr>
 <tr><td><code>help&nbsp;[command]</code>、<code>--help</code></td><td>无需初始化设备即可查看帮助</td></tr>
 <tr><td><code>version</code>、<code>--version</code></td><td>显示版本号与编译日期</td></tr>
@@ -140,16 +141,61 @@ Formula 管理。独立安装校验发布包后统一更新 CLI、助手、手�
 - 安装包含 Shell 补全和 `man janus`；更多命令用法见 `janus help`。
 
 
+## 数据库实例与会话
+
+PostgreSQL 和 MySQL 都按引擎、用户名、主机和端口识别设备。主机名忽略大小写。每个设备关联一个账户、钥匙串凭据和一套 TLS 设置。换库不会新增设备，也不会修改其他会话。
+
+```sh
+janus connect DEVICE_ID -d orders
+janus connect DEVICE_ID --database reports
+janus session list
+janus profile DEVICE_ID --refresh
+janus profile DEVICE_ID -d orders --json
+```
+
+`profile` 默认离线显示已有观测。实例级 JSON 在 `instance.databases` 中列出各库的权限、范围和采集状态。只有显式刷新才查询连接状态。MySQL 的 Active 表示有会话选中该库，PostgreSQL 的 Active 表示有可复用的连接服务。未采集的权限为 UNKNOWN，不能据此推断只读。PostgreSQL 只刷新已连接库的详细权限，查看其他库可指定 `-d NAME --refresh`。MySQL 默认刷新实例与各库的授权摘要，加 `--show-all --refresh` 刷新表目录。
+
+旧版本的同一登录记录在读取时归并，下一次写入登记文件时保存。配置一致时沿用最早登记的设备 ID 和名称，其他 ID 和名称仍可用于连接与查询 Profile。凭据或 TLS 配置冲突时保留各条记录，按设备 ID 明确选择。重命名和删除请使用当前设备 ID。迁移后旧缓存若与实例不匹配，可用 `janus profile DEVICE_ID --refresh` 重新采集。
+
+## PostgreSQL
+
+```bash
+janus spawn postgres analyst@db.example.com -d app --tls verify --ca ./ca.pem --no-client
+janus devices
+janus rename DEVICE_ID pg_test
+janus connect pg_test -d app
+janus profile pg_test --refresh
+janus profile pg_test --database app --schema public --table orders --refresh
+janus profile pg_test --json
+janus disconnect pg_test
+```
+
+`spawn postgresql` 支持别名 `postgres` 和 `pg`。默认端口 5432，`-d` 与 `--database` 等价。`spawn` 省略库名时先连接与用户名同名的数据库，仅当服务端返回该库不存在（SQLSTATE `3D000`）时，再尝试一次 `postgres`。显式指定库名、认证失败、权限不足或网络错误时均不换库。认证成功后才登记设备。
+
+每次成功执行 `spawn`、`connect` 或 `\c` 切库时，Janus 都会重新查询允许连接且当前用户拥有 CONNECT 权限的数据库，并更新 Profile。指定 `-d`、使用 `--no-client` 或复用连接也会刷新。
+
+`janus connect DEVICE_ID` 先实时查库。只有一个库时直接进入，有多个库时按 `/` 搜索并选择。非交互模式下有多个库时需要指定 `-d NAME`。查询失败时不会根据旧清单自动选库。`janus profile DEVICE_ID` 可离线查看上次清单和采集时间，加 `--refresh` 可立即更新。
+
+PostgreSQL 按用户名、主机和端口识别设备，默认名称为 `analyst@db.example.com:5432`。`spawn` 和 `connect` 的 `-d` 只选择本次连接的库。切换库或重命名仍复用设备 ID、钥匙串凭据和 TLS 设置。使用 `janus credential --rotate DEVICE_ID` 轮换凭据。删除最后一个引用该账户的 PostgreSQL 设备时，原生窗口会请求确认删除对应凭据。
+
+`--tls verify` 或 `--ca` 要求严格校验证书。默认 `auto` 先校验，信任证书指纹或在服务端明确拒绝 TLS 后使用明文都需要单独确认。请独立核对指纹。`--tls disabled` 显式选择明文。只在原生窗口输入密码。
+
+每次执行一条以 `;` 结尾的 SQL。`\?` 查看帮助，`\l` 列库，`\dn` 列 Schema，`\dt` 列表，`\dv` 列视图，`\d public.orders` 查看列，`\du` 列角色，`\x` 切换纵向显示，`\q` 退出。事务结束后可用 `\c 库名` 切换到该设备上有权访问的数据库，无需另行登记，失败保留原会话。最多显示 1,000 行或 1 MiB 数据。
+
+`profile` 默认离线读取缓存。`--refresh` 采集服务端、TLS、角色、Schema、可见表、列权限和行级安全状态，不读取业务行。权限汇总仅覆盖已观测范围，事务只读状态与 Janus 授权分别判断。[PostgreSQL 托管会话](docs/cli-integration-ZH.md#7-postgresql) 仅支持读取。
+
 ## MySQL
 
 ```sh
-janus spawn mysql reader@db.example.com -p 3306 --database analytics
-janus connect DEVICE
+janus spawn mysql reader@db.example.com -p 3306 -d analytics
+janus connect DEVICE -d orders
 janus credential --json
 janus credential --rotate ACCOUNT
 janus session list
 janus session close SESSION_ID
 ```
+
+MySQL 省略 `-d` 时不选择默认库。进入后可执行 `SHOW DATABASES;` 和 `USE orders;`，切库只改变当前会话。
 
 密码仅在原生窗口输入并保存在钥匙串。新设备默认使用 `--tls auto`，先按系统信任验证证书和地址。
 
@@ -206,7 +252,7 @@ MySQL 画像按账户、库或表汇总 `SELECT`、`INSERT`、`UPDATE`、`DELETE
 
 ## 开发
 
-源码构建需要 Go 1.22+（或当前 macOS 要求的更新版本）与带 Swift 的 Xcode Command Line Tools。
+源码构建需要 Go 1.25+（或当前 macOS 要求的更新版本）与带 Swift 的 Xcode Command Line Tools。
 
 ```sh
 go test ./...

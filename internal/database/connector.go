@@ -21,6 +21,7 @@ import (
 )
 
 type Target struct {
+    Provider string `json:"provider,omitempty"`
     Host string `json:"host"`
     Port int `json:"port"`
     User string `json:"user"`
@@ -34,6 +35,8 @@ type Target struct {
 // A CA is frozen into the approved target, not loaded from a mutable path later.
 func Open(ctx context.Context,target Target,password []byte)(*sql.DB,error){
     roots,err:=targetRoots(target);if err!=nil{return nil,err}
+    if target.Provider=="postgresql"{return openPostgres(ctx,target,password,roots)}
+    if target.Provider!=""&&target.Provider!="mysql"{return nil,errors.New("unsupported database engine")}
     config:=mysql.NewConfig()
     config.Logger=log.New(io.Discard,"",0)
     config.Net="tcp";config.Addr=net.JoinHostPort(target.Host,strconv.Itoa(target.Port))
@@ -73,7 +76,7 @@ func connectionError(target Target,err error)error{
     case 1044:return connectionFailure("database access denied (MySQL error 1044); check the account's grants for the selected database")
     case 1049:return connectionFailure("database does not exist (MySQL error 1049); check --database or omit it to connect without selecting a database")
     };return connectionFailure("database server rejected the connection (MySQL error "+strconv.Itoa(int(server.Number))+"); ask the administrator to check the server configuration")}
-    if errors.Is(err,syscall.ECONNREFUSED){return connectionFailure("database TCP connection refused; check the host/port, MySQL listener and firewall")}
+    if errors.Is(err,syscall.ECONNREFUSED){return connectionFailure("database TCP connection refused; check the host/port, database listener and firewall")}
     var dns *net.DNSError;if errors.As(err,&dns){return connectionFailure("database hostname resolution failed; check the hostname, DNS and VPN connection")}
     var network net.Error;if errors.As(err,&network)&&network.Timeout(){return connectionFailure("database connection or handshake timed out; check network/VPN, firewall and server responsiveness")}
     return connectionFailure("database connection failed; TLS/network/authentication cause could not be classified. Check server logs and connection settings; TLS was not automatically disabled")

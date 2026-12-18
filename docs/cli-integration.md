@@ -91,7 +91,9 @@ Implementation entry points: `pkg/cli/mysql.go` registers `session serve`; `inte
 
 ## 6. MySQL SQL authorization
 
-`session serve` routes the first request by saved resource ID: CLI account ID or MySQL **device ID**. Keep the same stdin connection open and correlate replies. MySQL reads reuse an existing connected Janus MySQL owner. Writes/changes require a database-scoped native approval.
+MySQL and PostgreSQL use one device per engine, login, host and port. Read `instance.databases` in `janus profile DEVICE_ID --json` for cached observations. The interactive database selected by `-d` or `USE` is local to that session. Set the managed scope independently.
+
+`session serve` routes the first request by saved resource ID: CLI account ID or MySQL/PostgreSQL **device ID**. Keep the same stdin connection open and correlate replies. MySQL reads reuse an existing connected Janus MySQL owner. Writes/changes require a database-scoped native approval.
 
 ### Reads: included in the current connected session
 
@@ -134,3 +136,16 @@ This implementation supports one ADD/MODIFY/DROP/RENAME COLUMN or ADD [UNIQUE]/D
 Input frames are bounded to approximately 64 KiB, SQL to 32 KiB. Reads return at most 1000 rows / 1 MiB / 1024 columns; operation timeout defaults to 10 seconds and is capped at 60 seconds. Results contain columns/types/rows/rowCount/truncated; non-null values are strings. Oversized/interrupted read results are discarded. Fixed error codes exclude raw server diagnostics.
 
 Revoke with `session.revoke` on the same connection or `janus session revoke ID`. EOF, idle expiry, owner disconnection and device/account binding changes end inherited access. Read child sessions cannot call the unrestricted interactive query endpoint or use IDs from other connections. Monitoring does not renew idle time. Closing a stdio child does not disconnect the underlying owner or other interactive sessions. Revoke is accepted while busy; concurrent execution is rejected. Successful operations renew idle time. Session IDs alone confer no authority. If no connected owner is available, `mysql_connection_required` provides a connect command; there is no implicit authentication fallback. Older owners return `mysql_owner_upgrade_required` with reconnect guidance, without silently replacing running connections. Automated tests are separate from real native approval and database acceptance.
+
+## 7. PostgreSQL
+
+Connect the target database with `janus connect DEVICE_ID -d app`. On one `janus session serve` pipe, request a lease and use the returned sessionID in subsequent requests. `adapter` is `postgresql` and `readAccess` is `current-database`. Databases share a device ID. Set `scope.database` to a connected database. It may be omitted when only one is connected. Schema defaults to `public`. An unavailable owner returns `postgresql_connection_required`. No password is requested.
+
+```jsonl
+{"version":1,"requestID":"pg1","method":"session.request","parameters":{"resourceID":"DEVICE_ID","scope":{"access":"read","database":"app","schema":"public"}}}
+{"version":1,"requestID":"pg2","method":"session.execute","parameters":{"sessionID":"SESSION_ID","operation":"sql.inspect","table":"orders"}}
+{"version":1,"requestID":"pg3","method":"session.execute","parameters":{"sessionID":"SESSION_ID","operation":"sql.query","sql":"SELECT id FROM orders WHERE id = $1 LIMIT 1","args":[42]}}
+{"version":1,"requestID":"pg4","method":"session.revoke","parameters":{"sessionID":"SESSION_ID"}}
+```
+
+`sql.inspect` lists base tables or the columns of a named table. `sql.query` accepts `SELECT 1` or a column list, `*` or `count(*)` on one ordinary base table with built-in types. Use simple identifiers, optional comparison against `$1`, one ORDER BY column and LIMIT. The service reconstructs SQL, pins the search path and runs a read-only transaction. System schemas, cross-scope references, views, arbitrary functions, multiple statements, writes and DDL are denied. Limit results to 1,000 rows and 1 MiB. Timeout defaults to 10 seconds, maximum 60. Revoke, disconnect, credential changes, connection closure or idle expiry end access. Switching databases in the terminal never transfers a lease.

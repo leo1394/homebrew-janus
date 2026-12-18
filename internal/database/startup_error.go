@@ -9,10 +9,10 @@ import (
 )
 
 // ConnectionError carries only locally classified diagnostics, not driver text.
-type ConnectionError struct{Code string;Message string;Target Target;Certificate *CertificateChecks;fingerprint string}
+type ConnectionError struct{sqlState string;Code string;Message string;Target Target;Certificate *CertificateChecks;fingerprint string}
 func(e *ConnectionError)Error()string{
     switch e.Code{
-    case "tls_unsupported":return "MySQL handshake received; server does not support TLS; authentication was not attempted"
+    case "tls_unsupported":if e.Target.Provider=="postgresql"{return "PostgreSQL server declined TLS; authentication was not attempted"};return "MySQL handshake received; server does not support TLS; authentication was not attempted"
     case "tls_certificate":return "database TLS certificate verification failed; check the certificate hostname, expiry and trust chain. For a private CA, provide --ca /path/to/ca.pem"
     case "tls_handshake":return "database TLS handshake failed; check the server TLS settings and logs"
     case "tls_required":return "server did not advertise TLS for a device with a trusted certificate or CA; authentication was not attempted"
@@ -23,7 +23,8 @@ func connectionFailure(message string)error{return &ConnectionError{Code:"connec
 func(e *ConnectionError)RetryCommand()string{
     host:=e.Target.Host;if strings.Contains(host,":"){host="["+host+"]"}
     quote:=func(value string)string{return "'"+strings.ReplaceAll(value,"'","'\"'\"'")+"'"}
-    command:=fmt.Sprintf("janus spawn mysql %s -p %d --tls disabled",quote(e.Target.User+"@"+host),e.Target.Port)
+    engine:="mysql";if e.Target.Provider=="postgresql"{engine="postgresql"}
+    command:=fmt.Sprintf("janus spawn %s %s -p %d --tls disabled",engine,quote(e.Target.User+"@"+host),e.Target.Port)
     if e.Target.Database!=""{command+=" --database "+quote(e.Target.Database)}
     return command
 }

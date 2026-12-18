@@ -15,7 +15,7 @@ import (
 // Recovery never changes or deletes the old item. A new slot is selected only
 // after password-only SSH authentication and a ready, independently owned master.
 func(r *Runtime)RecoverCredential(ctx context.Context,p janus.Profile)error{
-    if p.IsAgent()||p.IsMySQL(){return errors.New("credential recovery currently requires an SSH terminal device")}
+    if p.IsAgent()||p.IsNetworkDatabase(){return errors.New("credential recovery currently requires an SSH terminal device")}
     if err:=store.Validate(p);err!=nil{return err}
     helper,err:=r.helper();if err!=nil{return err}
     var token [32]byte;if _,err:=rand.Read(token[:]);err!=nil{return err}
@@ -30,6 +30,6 @@ func(r *Runtime)RecoverCredential(ctx context.Context,p janus.Profile)error{
     rows,err:=r.Store.List();if err!=nil{return err};found:=false
     for _,row:=range rows{if row.ID==p.ID{if row!=p{return errors.New("device changed during recovery; original selection retained")};found=true}}
     if !found{return errors.New("device removed during recovery; no selection changed")}
-    for i:=range rows{if store.Target(rows[i])==store.Target(p){rows[i].CredentialSlot=staged.CredentialSlot}}
+    for i:=range rows{if !rows[i].IsNetworkDatabase()&&store.Target(rows[i])==store.Target(p){rows[i].CredentialSlot=staged.CredentialSlot}}
     return r.Store.Save(rows)
 }

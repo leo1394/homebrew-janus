@@ -9,6 +9,7 @@ import (
     "encoding/json"
     "errors"
     "fmt"
+    "io"
     "net"
     "os"
     "os/exec"
@@ -18,12 +19,13 @@ import (
     "syscall"
     "time"
 
+    "github.com/leo1394/homebrew-janus/internal/deviceprofile"
     "github.com/leo1394/homebrew-janus/internal/store"
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
 
 type Runtime struct{Store store.Store;Namespace string}
-type Startup struct{Profile janus.Profile `json:"profile"`;Account store.Account `json:"account"`;Pending bool `json:"pending"`;Enroll bool `json:"enroll"`;Socket string `json:"socket"`;UpgradeTLS bool `json:"upgradeTLS,omitempty"`}
+type Startup struct{SelectDatabase bool `json:"selectDatabase,omitempty"`;ImplicitPostgres bool `json:"implicitPostgres,omitempty"`;Profile janus.Profile `json:"profile"`;Account store.Account `json:"account"`;Pending bool `json:"pending"`;Enroll bool `json:"enroll"`;Socket string `json:"socket"`;UpgradeTLS bool `json:"upgradeTLS,omitempty"`}
 type Client struct{conn net.Conn;decoder *json.Decoder;mu sync.Mutex}
 func Dial(ctx context.Context,path string)(*Client,error){
     parent,err:=os.Lstat(filepath.Dir(path));if err!=nil{return nil,err};stat,ok:=parent.Sys().(*syscall.Stat_t);if !ok||!parent.IsDir()||parent.Mode().Perm()&0077!=0||stat.Uid!=uint32(os.Getuid()){return nil,errors.New("unsafe database socket directory")}
@@ -41,56 +43,145 @@ func(c *Client)Call(ctx context.Context,q Request)(Response,error){
     var response Response;if err:=c.decoder.Decode(&response);err!=nil{return response,errors.New("database owner response lost; operation outcome may be unknown")}
     if response.ID!=q.ID{return response,errors.New("invalid owner response")};if response.Error!=""{return response,errors.New(response.Error)};return response,nil
 }
-func(r Runtime)directory()string{return filepath.Join(r.Store.Root,"mysql")}
-func(r Runtime)sockets()([]string,error){return filepath.Glob(filepath.Join(r.directory(),"*.sock"))}
+func(r Runtime)directory(p janus.Profile)string{return filepath.Join(r.Store.Root,p.Type)}
+func(r Runtime)sockets(p janus.Profile)([]string,error){if !p.IsNetworkDatabase(){return nil,errors.New("unsupported database engine")};return filepath.Glob(filepath.Join(r.directory(p),"*.sock"))}
 func(r Runtime)Find(ctx context.Context,p janus.Profile)(string,error){
-    paths,err:=r.sockets();if err!=nil{return "",err}
+    paths,err:=r.sockets(p);if err!=nil{return "",err}
     for _,path:=range paths{c,err:=Dial(ctx,path);if err!=nil{continue};reply,err:=c.Call(ctx,Request{Method:"status"});c.Close();if err==nil&&reply.Accepting&&reply.DeviceID==p.ID&&reply.Binding==Binding(p){return path,nil}}
     return "",nil
 }
-func Binding(p janus.Profile)string{p.Name="";b,_:=json.Marshal(p);return string(b)}
-func(r Runtime)Connected(ctx context.Context,p janus.Profile)(bool,error){path,err:=r.Find(ctx,p);return path!="",err}
+func Binding(p janus.Profile)string{if p.IsMySQL(){p=p.DeviceRecord()};p.Name="";b,_:=json.Marshal(p);return string(b)}
+// A device can have several PostgreSQL owners. Match all immutable fields,
+// including the credential account and transport, before using a database.
+func(r Runtime)ActivePostgres(ctx context.Context,p janus.Profile)([]string,error){
+    if !p.IsPostgreSQL(){return nil,errors.New("expected PostgreSQL device")}
+    paths,err:=r.sockets(p);if err!=nil{return nil,err}
+    var names []string
+    seen:=map[string]bool{}
+    for _,path:=range paths{
+        c,err:=Dial(ctx,path);if err!=nil{continue}
+        reply,err:=c.Call(ctx,Request{Method:"status"});c.Close()
+        if err!=nil||!reply.Accepting||reply.DeviceID!=p.ID{continue}
+        var owner janus.Profile
+        if json.Unmarshal([]byte(reply.Binding),&owner)!=nil||owner.Database==""||seen[owner.Database]{continue}
+        p.Database=owner.Database
+        if reply.Binding!=Binding(p)||store.Validate(p)!=nil{continue}
+        names=append(names,p.Database);seen[p.Database]=true
+    }
+    return names,nil
+}
+func(r Runtime)Connected(ctx context.Context,p janus.Profile)(bool,error){
+    if p.IsPostgreSQL(){names,err:=r.ActivePostgres(ctx,p);return len(names)>0,err}
+    path,err:=r.Find(ctx,p);return path!="",err
+}
 func(r Runtime)Disconnect(ctx context.Context,p janus.Profile)error{
-    paths,err:=r.sockets();if err!=nil{return err}
+    paths,err:=r.sockets(p);if err!=nil{return err}
     for _,path:=range paths{c,err:=Dial(ctx,path);if err!=nil{continue};reply,err:=c.Call(ctx,Request{Method:"status"});if err==nil&&reply.DeviceID==p.ID{_,err=c.Call(ctx,Request{Method:"disconnect"})};c.Close();if err!=nil{return err}}
     return nil
 }
 func(r Runtime)Ensure(ctx context.Context,profile *janus.Profile,a store.Account,pending,upgradeTLS bool)(string,error){
+    implicit:=profile.IsPostgreSQL()&&profile.Database==""
+    if implicit{profile.Database=profile.User}
+    return r.EnsureSpawn(ctx,profile,a,pending,upgradeTLS,implicit)
+}
+func(r Runtime)EnsureSpawn(ctx context.Context,profile *janus.Profile,a store.Account,pending,upgradeTLS,implicitPostgres bool)(string,error){
+    return r.ensure(ctx,profile,a,pending,upgradeTLS,implicitPostgres,nil)
+}
+func(r Runtime)ensure(ctx context.Context,profile *janus.Profile,a store.Account,pending,upgradeTLS,implicitPostgres bool,pick PostgresPicker)(string,error){
     p:=*profile
-    unlock,err:=r.Store.Lock("mysql-owner");if err!=nil{return "",err};defer unlock()
+    if !p.IsNetworkDatabase()||p.Type!=a.Provider{return "",errors.New("database account binding mismatch")}
+    if p.IsPostgreSQL()&&p.Database==""{return "",errors.New("expected PostgreSQL database")}
+    if err:=store.Validate(p);err!=nil{return "",err}
+    lock:=p.Type+"-owner"
+    if p.IsPostgreSQL()&&!pending{lock+="-"+p.ID}
+    unlock,err:=r.Store.Lock(lock);if err!=nil{return "",err};defer unlock()
     if !pending{
-        current,err:=r.Store.Get(p.ID);if err!=nil||current!=p{return "",errors.New("database target changed; select again")}
-        if !upgradeTLS{path,err:=r.Find(ctx,p);if err!=nil||path!=""{return path,err}}
+        current,err:=r.Store.Get(p.ID);if err!=nil||current!=p.DeviceRecord(){return "",errors.New("database target changed; select again")}
+        if !upgradeTLS&&pick==nil{path,err:=r.Find(ctx,p);if err!=nil||path!=""{return path,err}}
     }
-    if err:=store.SecureDir(r.directory());err!=nil{return "",err}
+    if err:=store.SecureDir(r.directory(p));err!=nil{return "",err}
     var token [12]byte;if _,err:=rand.Read(token[:]);err!=nil{return "",err}
-    path:=filepath.Join(r.directory(),hex.EncodeToString(token[:])+".sock");if len(path)>100{return "",errors.New("database data directory is too long for a Unix socket")}
+    path:=filepath.Join(r.directory(p),hex.EncodeToString(token[:])+".sock");if len(path)>100{return "",errors.New("database data directory is too long for a Unix socket")}
     accounts,err:=r.Store.Accounts();if err!=nil{return "",err};enroll:=true;for _,saved:=range accounts{if saved.ID==a.ID{enroll=false}}
-    input,_:=json.Marshal(Startup{Profile:p,Account:a,Pending:pending,Enroll:enroll,Socket:path,UpgradeTLS:upgradeTLS})
+    input,_:=json.Marshal(Startup{SelectDatabase:pick!=nil,ImplicitPostgres:implicitPostgres,Profile:p,Account:a,Pending:pending,Enroll:enroll,Socket:path,UpgradeTLS:upgradeTLS})
     executable,err:=os.Executable();if err!=nil{return "",err}
-    cmd:=exec.Command(executable,"__mysql-owner");cmd.Stdin=bytes.NewReader(input);cmd.Stderr=os.Stderr;cmd.SysProcAttr=&syscall.SysProcAttr{Setsid:true}
+    cmd:=exec.Command(executable,"__"+p.Type+"-owner")
+    if p.IsPostgreSQL(){for _,entry:=range os.Environ(){if !strings.HasPrefix(entry,"PG"){cmd.Env=append(cmd.Env,entry)}}}
+    var selection io.WriteCloser
+    if pick!=nil{
+        selection,err=cmd.StdinPipe();if err!=nil{return "",err};defer selection.Close()
+    }else{cmd.Stdin=bytes.NewReader(input)}
+    cmd.Stderr=os.Stderr;cmd.SysProcAttr=&syscall.SysProcAttr{Setsid:true}
     ready,err:=cmd.StdoutPipe();if err!=nil{return "",err}
     if err:=cmd.Start();err!=nil{return "",err}
-    result:=make(chan string,1);go func(){scanner:=bufio.NewScanner(ready);if scanner.Scan(){result<-scanner.Text()}else{result<-""};_ = cmd.Wait()}()
+    result:=make(chan string,2)
+    go func(){
+        defer cmd.Wait();defer close(result)
+        scanner:=bufio.NewScanner(ready);scanner.Buffer(make([]byte,4096),deviceprofile.MaxSize)
+        if scanner.Scan(){
+            line:=scanner.Text();result<-line
+            if selection!=nil&&strings.HasPrefix(line,"databases ")&&scanner.Scan(){result<-scanner.Text()}
+        }
+    }()
+    if selection!=nil{
+        if _,err:=selection.Write(append(input,'\n'));err!=nil{_ = cmd.Process.Kill();return "",err}
+    }
     timeout:=210*time.Second
     if p.DatabaseTLS=="auto"||upgradeTLS{timeout+=270*time.Second}
     select{
     case line:=<-result:
-        if line!="ready"{_ = cmd.Process.Kill();return "",parseStartupFailure(line,Target{Host:p.Host,Port:p.Port,User:p.User,Database:p.Database},pending)}
+        if pick!=nil&&strings.HasPrefix(line,"databases "){
+            var names []string
+            if json.Unmarshal([]byte(strings.TrimPrefix(line,"databases ")),&names)!=nil{_ = cmd.Process.Kill();return "",errors.New(catalogFailure)}
+            choice,cancel:=context.WithTimeout(ctx,timeout)
+            i,err:=pick(choice,names);cancel()
+            if err!=nil{return "",err}
+            if i<0||i>=len(names){return "",errors.New("invalid PostgreSQL selection")}
+            p.Database=names[i]
+            if err=json.NewEncoder(selection).Encode(i);err!=nil{return "",err}
+            select{
+            case line=<-result:
+            case <-ctx.Done():_ = cmd.Process.Kill();return "",ctx.Err()
+            case <-time.After(timeout):_ = cmd.Process.Kill();return "",errors.New("database selection timed out")
+            }
+        }
+        fallback:=implicitPostgres&&p.IsPostgreSQL()&&line=="ready postgres"
+        if line!="ready"&&!fallback{_ = cmd.Process.Kill();return "",parseStartupFailure(line,ProfileTarget(p),pending)}
         current,err:=r.Store.Get(p.ID);if err!=nil{return "",err}
+        if p.IsPostgreSQL(){
+            if !current.IsPostgreSQL()||current.AccountID!=p.AccountID{return "",errors.New("PostgreSQL device changed")}
+            current.Database=p.Database
+            if fallback{
+                current.Database="postgres"
+                path,err=r.Find(ctx,current);if err!=nil{return "",err};if path==""{return "",errors.New("PostgreSQL fallback connection unavailable")}
+            }
+        }
+        if p.IsMySQL(){current.Database=p.Database}
         *profile=current
         return path,nil
     case <-ctx.Done():_ = cmd.Process.Kill();return "",ctx.Err()
     case <-time.After(timeout):_ = cmd.Process.Kill();return "",errors.New("database approval timed out")
     }
 }
+func(r Runtime)saveAuthenticatedProfile(start Startup,selected janus.Profile)(janus.Profile,error){
+    if start.Pending{return r.Store.RegisterDatabase(selected,start.Account)}
+    if selected.DeviceRecord()!=start.Profile.DeviceRecord(){
+        if _,err:=r.Store.SaveDatabaseTransport(start.Profile,start.Account,selected.DatabaseTLS,selected.DatabaseTLSPin);err!=nil{return selected,err}
+    }else if current,err:=r.Store.Get(selected.ID);err!=nil||current!=selected.DeviceRecord(){return selected,errors.New("database changed during authentication")}
+    // The store contains only the device. The owner retains its actual database.
+    return selected,nil
+}
 func(r Runtime)RunOwner(ctx context.Context,start Startup)error{
     p:=start.Profile
-    if !p.IsMySQL()||store.Validate(p)!=nil||filepath.Dir(start.Socket)!=r.directory()||!strings.HasSuffix(start.Socket,".sock"){return errors.New("invalid database startup")}
-    if start.Account.ID!=p.AccountID||start.Account.Host!=p.Host||start.Account.Port!=p.Port||start.Account.User!=p.User{return errors.New("database account binding mismatch")}
+    if start.SelectDatabase&&(!p.IsPostgreSQL()||start.Pending||start.Enroll||!start.ImplicitPostgres){return errors.New("invalid PostgreSQL discovery")}
+    if !p.IsNetworkDatabase()||store.Validate(p)!=nil||filepath.Dir(start.Socket)!=r.directory(p)||!strings.HasSuffix(start.Socket,".sock"){return errors.New("invalid database startup")}
+    if start.Account.Provider!=p.Type||start.Account.ID!=p.AccountID||start.Account.Host!=p.Host||start.Account.Port!=p.Port||start.Account.User!=p.User{return errors.New("database account binding mismatch")}
     if !start.Enroll{account,err:=r.Store.Account(start.Account.ID);if err!=nil||account!=start.Account{return errors.New("database account changed")}}
+    initial:=p.Database
+    if p.IsMySQL(){p=p.DeviceRecord()}
     var saved janus.Profile
-    if !start.Pending{current,err:=r.Store.Get(p.ID);if err!=nil||current!=p{return errors.New("database target changed")};saved=current}
+    if p.IsPostgreSQL(){saved.Database=p.Database}
+    if !start.Pending{current,err:=r.Store.Get(p.ID);if err!=nil||current!=p.DeviceRecord(){return errors.New("database target changed")};saved=p}
     if start.Pending&&p.DatabaseTLSPin!=""{return errors.New("new device cannot supply a saved certificate")}
     if start.UpgradeTLS{
         if start.Pending||p.DatabaseTLS!="disabled"{return errors.New("invalid transport upgrade")}
@@ -98,22 +189,46 @@ func(r Runtime)RunOwner(ctx context.Context,start Startup)error{
     }
     target:=ProfileTarget(p)
     if err:=ValidateTarget(target);err!=nil{return err}
-    secret,err:=MySQLPassword(ctx,start.Account,r.Namespace,start.Enroll,saved,target.ApprovalMode());if err!=nil{return err}
-    db,p,err:=openInteractive(ctx,p,secret,func(ctx context.Context,t Target,fingerprint string)trustDecision{return confirmTransport(ctx,start.Account,t,fingerprint,saved)})
+    secret,err:=DatabasePassword(ctx,start.Account,r.Namespace,start.Enroll,saved,target.ApprovalMode());if err!=nil{return err}
+    var approved trustDecision
+    var approvedFingerprint string
+    prompt:=func(ctx context.Context,t Target,fingerprint string)trustDecision{
+        if approved!=""&&approvedFingerprint==fingerprint{return approved}
+        approved=confirmTransport(ctx,start.Account,t,fingerprint,saved);approvedFingerprint=fingerprint
+        return approved
+    }
+    db,selected,err:=r.openStartup(ctx,&start,p,secret,prompt)
+    if err==nil&&start.SelectDatabase{
+        selected,err=r.saveAuthenticatedProfile(start,selected)
+        if err==nil{
+            start.Profile=selected
+            db,selected,err=r.chooseBeforeServing(ctx,selected,db,secret,os.Stdin,os.Stdout,prompt)
+        }
+        if err!=nil&&db!=nil{db.Close()}
+    }
+    fallback:=!start.SelectDatabase&&selected.Database!=p.Database
+    p=selected
     for i:=range secret{secret[i]=0};if err!=nil{return err}
+    if db==nil{
+        // An already connected postgres owner was found after the role database failed.
+        _,err=fmt.Fprintln(os.Stdout,"ready postgres");return err
+    }
     defer db.Close()
-    if start.Pending{
-        p,err=r.Store.RegisterMySQL(p,start.Account);if err!=nil{return err}
-    }else if p!=start.Profile{
-        p,err=r.Store.SaveMySQLTransport(start.Profile,start.Account,p.DatabaseTLS,p.DatabaseTLSPin);if err!=nil{return err}
-    }else{current,err:=r.Store.Get(p.ID);if err!=nil||current!=p{return errors.New("database changed during authentication")}}
+    if p.IsMySQL()&&start.Pending&&initial!=""{
+        // Validate the requested database before registering, then discard the
+        // physical connection. The reusable owner never has a default schema.
+        conn,err:=db.Conn(ctx);if err!=nil{return connectionError(target,err)}
+        err=useMySQL(ctx,conn,initial);conn.Close();if err!=nil{return err}
+    }
+    p,err=r.saveAuthenticatedProfile(start,p);if err!=nil{return err}
     listener,err:=net.ListenUnix("unix",&net.UnixAddr{Name:start.Socket,Net:"unix"});if err!=nil{return err};defer listener.Close();defer os.Remove(start.Socket)
     if err:=os.Chmod(start.Socket,0600);err!=nil{return err}
     currentAccount,err:=r.Store.Account(start.Account.ID);if err!=nil{return err};expected:=start.Account;expected.Name=currentAccount.Name;if currentAccount!=expected{return errors.New("account changed during authentication")};start.Account=currentAccount
-    sessions:=NewSessions(db,p.ID);sessions.binding=Binding(p)
+    sessions:=NewDeviceSessions(db,p)
     sessions.authorize=func()error{account,err:=r.Store.Account(start.Account.ID);if err!=nil||account!=start.Account{return errors.New("database account authorization was revoked")};return nil}
-    sessions.admit=func()error{current,err:=r.Store.Get(p.ID);if err!=nil||Binding(current)!=Binding(p){return errors.New("database target changed or was removed")};return nil}
-    if _,err:=fmt.Fprintln(os.Stdout,"ready");err!=nil{return err}
+    sessions.admit=func()error{current,err:=r.Store.Get(p.ID);if err!=nil||Binding(current)!=Binding(p.DeviceRecord()){return errors.New("database target changed or was removed")};return nil}
+    ready:="ready";if fallback{ready="ready postgres"}
+    if _,err:=fmt.Fprintln(os.Stdout,ready);err!=nil{return err}
     // Detach readiness output; the long-lived owner never prints query data.
     os.Stdout.Close()
     owner,cancel:=context.WithCancel(ctx);defer cancel()

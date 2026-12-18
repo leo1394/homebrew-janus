@@ -21,6 +21,7 @@ type Request struct {
     SessionID string `json:"sessionId,omitempty"`
     SQL string `json:"sql,omitempty"`
     Database string `json:"database,omitempty"`
+    Schema string `json:"schema,omitempty"`
     Table string `json:"table,omitempty"`
     Operation string `json:"operation,omitempty"`
     Args []any `json:"args,omitempty"`
@@ -69,6 +70,7 @@ func serveConnection(ctx context.Context,conn *net.UnixConn,sessions *Sessions){
     ctx,cancel:=context.WithCancel(ctx);defer cancel()
     done:=make(chan struct{});defer close(done)
     go func(){select{case <-ctx.Done():conn.Close();case <-done:}}()
+    scopes:=map[string]string{}
     owned:=map[string]bool{};defer func(){for id:=range owned{_ = sessions.Close(id)}}()
     scanner:=bufio.NewScanner(conn);scanner.Buffer(make([]byte,4096),300<<10)
     lines:=make(chan []byte,1)
@@ -81,23 +83,34 @@ func serveConnection(ctx context.Context,conn *net.UnixConn,sessions *Sessions){
         reply:=Response{ID:q.ID,Accepting:sessions.Accepting(),DeviceID:sessions.deviceID,Binding:sessions.binding,ReadAccessVersion:1};var err error
         switch q.Method{
         case "status":
-        case "open":
-            var info SessionInfo;info,err=sessions.Open(ctx);if err==nil{owned[info.ID]=true;reply.Session=&info}
+        case "open","open-mysql":
+            if q.Method=="open-mysql"&&(!sessions.profile.IsMySQL()||q.Database==""){err=errors.New("invalid MySQL database selection");break}
+            var info SessionInfo;info,err=sessions.open(ctx,false,q.Database);if err==nil{owned[info.ID]=true;reply.Session=&info}
         case "read-open":
-            var info SessionInfo;info,err=sessions.OpenRead(ctx);if err==nil{owned[info.ID]=true;reply.Session=&info}
+            if sessions.profile.IsPostgreSQL()&&(q.Database!=sessions.profile.Database||!PostgresReadSchema(q.Schema)){err=errors.New("invalid_parameters");break}
+            var info SessionInfo;info,err=sessions.OpenRead(ctx);if err==nil{owned[info.ID]=true;scopes[info.ID]=q.Schema;reply.Session=&info}
         case "read-status","read-touch":
             if !owned[q.SessionID]{err=errors.New("unknown_session");break};err=sessions.CheckRead(q.SessionID,q.Method=="read-touch")
         case "read":
             if !owned[q.SessionID]{err=errors.New("unknown_session");break}
-            var result ReadResult;result,err=sessions.Read(ctx,q.SessionID,q.Database,q.Operation,q.Table,q.SQL,q.Args,q.MaxRows,q.Timeout);if err==nil{reply.ReadResult=&result}
+            if sessions.profile.IsPostgreSQL()&&(scopes[q.SessionID]==""||scopes[q.SessionID]!=q.Schema){err=errors.New("scope_denied");break}
+            var result ReadResult;result,err=sessions.Read(ctx,q.SessionID,q.Database,q.Operation,q.Table,q.SQL,q.Args,q.MaxRows,q.Timeout,q.Schema);if err==nil{reply.ReadResult=&result}
+        case "can-switch":
+            if !owned[q.SessionID]||!sessions.profile.IsPostgreSQL(){err=errors.New("unknown session");break}
+            sessions.mu.Lock();v:=sessions.sessions[q.SessionID];sessions.mu.Unlock()
+            if v==nil||v.readOnly||!postgresIdle(v.conn){err=errors.New("finish or roll back the current transaction before switching databases")}
         case "query":
             if !owned[q.SessionID]{err=errors.New("SQL session belongs to another connection");break}
             var result Result;result,err=sessions.Query(ctx,q.SessionID,q.SQL);if err==nil{reply.Result=&result}
+        case "postgres-databases":
+            section:=sessions.postgresCatalog(ctx);reply.Profile=&section
         case "profile":
-            section,_:=sessions.CollectProfile(ctx,q.Database,q.Table);reply.Profile=&section
+            var section deviceprofile.Section
+            if sessions.profile.IsPostgreSQL(){section,_=sessions.collectPostgresProfile(ctx,q.Database,q.Schema,q.Table)}else{section,_=sessions.CollectProfile(ctx,q.Database,q.Table)}
+            reply.Profile=&section
         case "list":reply.Sessions=sessions.List()
         case "disconnect":sessions.Disconnect();reply.Accepting=false
-        case "close","revoke":err=sessions.Close(q.SessionID);delete(owned,q.SessionID)
+        case "close","revoke":err=sessions.Close(q.SessionID);delete(owned,q.SessionID);delete(scopes,q.SessionID)
         default:err=errors.New("unsupported database operation")
         }
         if err!=nil{reply.Error=err.Error()}

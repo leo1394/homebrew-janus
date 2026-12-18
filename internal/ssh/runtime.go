@@ -130,6 +130,7 @@ func (r *Runtime) ensureRegistration(ctx context.Context,p janus.Profile,options
     return r.ensureMaster(ctx,p,options,pending,selectedID)
 }
 func (r *Runtime) ensureMaster(ctx context.Context,p janus.Profile,options []string,pending bool,selectedID string)error{
+    if p.IsNetworkDatabase(){return errors.New("database devices cannot use SSH")}
     if err := store.Validate(p); err != nil { return err }
     timing.Mark("runtime_lock_start")
     unlock, err := r.Store.Lock(strings.TrimPrefix(strings.TrimPrefix(p.ID,"terminal:"),"agent:")); if err != nil { return err }; defer unlock()
@@ -150,7 +151,7 @@ func (r *Runtime) ensureMaster(ctx context.Context,p janus.Profile,options []str
     // ID at prompt time so a rename is reflected without changing the binding.
     if selectedID!=""{
         selected,err:=r.Store.Get(selectedID);if err!=nil{return err}
-        if selected.IsMySQL()||store.Target(selected)!=store.Target(p)||selected.CredentialSlot!=p.CredentialSlot{return errors.New("device transport changed; select the device again")}
+        if selected.IsNetworkDatabase()||store.Target(selected)!=store.Target(p)||selected.CredentialSlot!=p.CredentialSlot{return errors.New("device transport changed; select the device again")}
         kind:="ssh";if selected.IsAgent(){kind="agent"}
         env=append(env,"JANUS_SSH_DEVICE_NAME="+selected.Name,"JANUS_SSH_DEVICE_KIND="+kind)
     }

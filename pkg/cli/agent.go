@@ -139,6 +139,11 @@ type deviceConnectionAdapter struct {
     connect func(*cobra.Command,janus.Profile)error
 }
 func connectDevice(cmd *cobra.Command,p janus.Profile,adapters []deviceConnectionAdapter)error{
+    if cmd.Flags().Changed("database"){
+        if !p.IsNetworkDatabase(){return errors.New("--database requires a PostgreSQL or MySQL device")}
+        name,err:=cmd.Flags().GetString("database");if err!=nil||name==""{return errors.New("--database requires a nonempty database name")}
+        p.Database=name
+    }
     for _,adapter:=range adapters {if adapter.platform==p.DevicePlatform()&&(adapter.kind==p.DeviceType() || adapter.platform=="a2x"&&adapter.kind==""&&p.IsAgent()){return adapter.connect(cmd,p)}}
     return fmt.Errorf("no connection adapter for %s/%s",p.DevicePlatform(),p.DeviceType())
 }
@@ -149,15 +154,19 @@ func completeShareFile(cmd *cobra.Command,args []string,prefix string)([]string,
     return out,cobra.ShellCompDirectiveNoFileComp
 }
 func completeSpawn(cmd *cobra.Command,args []string,prefix string)([]string,cobra.ShellCompDirective){
-    if len(args)==0{out:=[]string{};for _,kind:=range []string{"agent","mysql","sqlite"}{if strings.HasPrefix(kind,prefix){out=append(out,kind)}};return out,cobra.ShellCompDirectiveNoFileComp}
+    if len(args)==0{out:=[]string{};for _,kind:=range []string{"agent","mysql","postgresql","postgres","pg","sqlite"}{if strings.HasPrefix(kind,prefix){out=append(out,kind)}};return out,cobra.ShellCompDirectiveNoFileComp}
     if len(args)>0&&args[0]=="sqlite"{
         if args[len(args)-1]=="--mode"{return []string{"auto","live","snapshot"},cobra.ShellCompDirectiveNoFileComp}
         return []string{"--app","--database","--mode","--readonly","--help"},cobra.ShellCompDirectiveNoFileComp
     }
-    if len(args)>0&&args[0]=="mysql"{
+    if len(args)>0&&(args[0]=="mysql"||postgresAlias(args[0])){
         if args[len(args)-1]=="--ca"{return nil,cobra.ShellCompDirectiveDefault}
         if args[len(args)-1]=="--tls"{return []string{"auto","verify","disabled"},cobra.ShellCompDirectiveNoFileComp}
-        if strings.HasPrefix(prefix,"-"){return []string{"-p","--port","--database","--ca","--tls","--no-client","--help"},cobra.ShellCompDirectiveNoFileComp}
+        if strings.HasPrefix(prefix,"-"){
+            flags:=[]string{"-p","--port","--database","--ca","--tls","--no-client","--help"}
+            flags=append(flags,"-d")
+            return flags,cobra.ShellCompDirectiveNoFileComp
+        }
     }
     if len(args)>0 && args[0]=="agent" {
         if args[len(args)-1]=="--share-mcp"{return completeShareFile(cmd,args,prefix)}

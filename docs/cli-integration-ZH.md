@@ -92,6 +92,8 @@ CLI IAM 分支只允许身份检查（MySQL 只读分支见第 6 节），不能
 
 ## 6. MySQL SQL 授权
 
+MySQL 和 PostgreSQL 均按引擎、用户名、主机和端口登记实例。离线库清单见 `janus profile DEVICE_ID --json` 的 `instance.databases`。交互客户端的 `-d` 或 `USE` 只影响该会话，托管会话需要独立指定作用范围。
+
 通过 `janus session serve` 的持久 stdin/stdout JSON-lines 连接使用 MySQL **设备 ID**。先通过 `janus connect DEVICE` 建立连接。只读 `session.request` 仅附着到当前连接，不重复弹窗或读取密码；写入/更改才申请按库原生授权。
 
 ### 当前连接默认覆盖所有可访问库的只读权限
@@ -135,3 +137,16 @@ CLI IAM 分支只允许身份检查（MySQL 只读分支见第 6 节），不能
 输入帧约 64 KiB、SQL 32 KiB；读取上限 1000 行、1 MiB、1024 列；超时默认 10 秒、最多 60 秒。结果超限或中断不返回伪完整结果。错误使用固定代码，不暴露服务端原始诊断。
 
 同连接 `session.revoke` 或 `janus session revoke ID` 可撤销；EOF、闲置到期、底层连接断开、设备/账户绑定变动结束继承权限。只读子会话不能调用不受限的交互 query 接口，也不能借用其他连接的会话 ID；状态查询不延长闲置期。关闭子会话不关闭底层 owner 或其他交互会话。在途允许撤销，不允许并发执行；成功操作刷新闲置计时。ID 本身不授予权限。无当前连接时返回 `mysql_connection_required` 及 connect 建议，不自动认证。旧 owner 返回 `mysql_owner_upgrade_required` 及重连建议，不静默替换运行中的连接。自动测试与真实授权/数据库验收分别记录。
+
+## 7. PostgreSQL
+
+先用 `janus connect DEVICE_ID -d app` 连接设备上的目标库。在同一条 `janus session serve` 管道申请会话，后续请求使用返回的 sessionID。响应中的 `adapter` 为 `postgresql`，`readAccess` 为 `current-database`。同一设备的多个库共享设备 ID。`scope.database` 必须匹配已连接的库，仅有一个库在线时可以省略。Schema 默认 `public`。没有活跃连接时返回 `postgresql_connection_required`，不会读取密码。
+
+```jsonl
+{"version":1,"requestID":"pg1","method":"session.request","parameters":{"resourceID":"DEVICE_ID","scope":{"access":"read","database":"app","schema":"public"}}}
+{"version":1,"requestID":"pg2","method":"session.execute","parameters":{"sessionID":"SESSION_ID","operation":"sql.inspect","table":"orders"}}
+{"version":1,"requestID":"pg3","method":"session.execute","parameters":{"sessionID":"SESSION_ID","operation":"sql.query","sql":"SELECT id FROM orders WHERE id = $1 LIMIT 1","args":[42]}}
+{"version":1,"requestID":"pg4","method":"session.revoke","parameters":{"sessionID":"SESSION_ID"}}
+```
+
+`sql.inspect` 列出基础表或指定表的列。`sql.query` 支持 `SELECT 1`，或从单个使用内置类型的普通基础表选择指定列、`*` 或 `count(*)`。使用简单标识符，可选一个与 `$1` 比较的条件、单列 ORDER BY 和 LIMIT。服务重建 SQL，固定搜索路径并在只读事务执行。拒绝系统 Schema、越界引用、视图、任意函数、多语句、写入和 DDL。结果上限 1,000 行和 1 MiB，默认超时 10 秒，最长 60 秒。撤销、断开、凭据变更、关闭管道或闲置到期后授权失效。终端切库不会迁移授权。

@@ -21,11 +21,15 @@ import (
 )
 
 type sshProfileCollector interface{CollectProfile(context.Context,janus.Profile)error}
+func postgresSection(key string)(string,string,bool){
+    if !strings.HasPrefix(key,"postgresql:"){return "","",false}
+    value:=strings.TrimPrefix(key,"postgresql:");i:=strings.LastIndexByte(value,':')
+    if i<=0{return "","",false};return value[:i],value[i+1:],true
+}
 func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db database.Runtime,m *mobile.Runtime,complete func(*cobra.Command,[]string,string)([]string,cobra.ShellCompDirective)){
-    var refresh,asJSON,showAll,onlyMobile bool;var databaseName,table string
-    command:=&cobra.Command{Use:"profile [ID|NAME]",Short:"View a cached device profile or explicitly refresh it.",Long:"Show locally cached SSH system information, agent capabilities, Android and iOS details, mobile SQLite schema or MySQL metadata. iOS profiles include the native UDID. Use --mobile to select only phones and their SQLite databases. Reading does not connect or request credentials. --refresh uses the normal connection approval when required. MySQL profiles show account grants and server read-only settings separately. Table details are collected on request without reading business rows.",Args:cobra.MaximumNArgs(1),Example:"  janus profile\n  janus profile --mobile\n  janus profile MOBILE_ID --json\n  janus profile server-name --refresh\n  janus profile database-name --database app --table orders --refresh\n  janus profile database-name --show-all --refresh\n  janus profile server-name --json",RunE:func(cmd *cobra.Command,args []string)error{
+    var refresh,asJSON,showAll,onlyMobile bool;var databaseName,schema,table string
+    command:=&cobra.Command{Use:"profile [ID|NAME]",Short:"View a cached device profile or explicitly refresh it.",Long:"Show locally cached SSH system information, agent capabilities, Android and iOS details, mobile SQLite schema or MySQL and PostgreSQL metadata. iOS profiles include the native UDID. Use --mobile to select only phones and their SQLite databases. Reading does not connect or request credentials. --refresh uses the normal connection approval when required. MySQL profiles show account grants and server read-only settings separately. Table details are collected on request without reading business rows.",Args:cobra.MaximumNArgs(1),Example:"  janus profile\n  janus profile --mobile\n  janus profile MOBILE_ID --json\n  janus profile server-name --refresh\n  janus profile database-name --database app --table orders --refresh\n  janus profile database-name --show-all --refresh\n  janus profile server-name --json",RunE:func(cmd *cobra.Command,args []string)error{
         if showAll&&(databaseName!=""||table!=""){return errors.New("--show-all cannot be combined with --database or --table")}
-        if table!=""&&databaseName==""{return errors.New("--table requires --database")}
         if len(databaseName)>64||len(table)>64{return errors.New("database and table names must be at most 64 bytes")}
         rows,phones,err:=profileDevices(s,m,onlyMobile);if err!=nil{return err}
         var p janus.Profile
@@ -33,18 +37,48 @@ func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db 
             if onlyMobile&&len(rows)==0{return errors.New("no cached mobile devices; run janus devices --mobile")}
             p,err=pickSavedDevice(cmd,rows,"Select device")
         }else{
-            p,err=resolveProfile(rows,phones,args[0])
+            target:=args[0]
+            if !onlyMobile{alias,e:=s.DatabaseAlias(target);if e!=nil{return e};if alias!=""{target=alias}}
+            p,err=resolveProfile(rows,phones,target)
         }
         if err!=nil{return err}
-        if (showAll||databaseName!=""||table!="")&&!p.IsMySQL(){return errors.New("database profile options require a MySQL device")}
+        var active []string
+        var live map[string]bool
+        if p.IsPostgreSQL(){
+            if showAll&&schema!=""{return errors.New("--show-all cannot be combined with --schema")}
+            p.Database=databaseName
+            if refresh&&p.Database==""{
+                active,err=db.ActivePostgres(cmd.Context(),p);if err!=nil{return err}
+                if len(active)>1&&(schema!=""||table!=""){return errors.New("multiple PostgreSQL databases connected; select one with --database")}
+                if len(active)>0{p.Database=active[0]}else{p.Database=db.PostgresEntry(p)}
+            }
+            if table!=""&&schema==""{schema="public"}
+            if schema!=""&&!database.PostgresIdentifier(schema)||table!=""&&!database.PostgresIdentifier(table){return errors.New("invalid PostgreSQL schema or table")}
+        }else{
+            if schema!=""{return errors.New("--schema requires a PostgreSQL device")}
+            if table!=""&&databaseName==""{return errors.New("--table requires --database")}
+            if (showAll||databaseName!=""||table!="")&&!p.IsMySQL(){return errors.New("database profile options require a MySQL device")}
+        }
         if p.IsSQLite(){return sqliteProfile(cmd,s,m,p,phones,refresh,asJSON)}
         if h,ok:=phones[p.ID];ok{return showMobileProfile(cmd,m,p,h,refresh,asJSON)}
         if refresh{
             switch{
-            case p.IsMySQL():
+            case p.IsNetworkDatabase():
                 account,err:=s.Account(p.AccountID);if err!=nil{return err};path,err:=db.Ensure(cmd.Context(),&p,account,false,false);if err!=nil{return reportMySQLStartup(cmd,err)}
-                if err:=db.RefreshProfile(cmd.Context(),p,path,databaseName,table);err!=nil{return err}
-                if showAll{if err:=refreshAllDatabases(cmd.Context(),s,db,p,path);err!=nil{return err}}
+                if p.IsPostgreSQL(){
+                    if _,err:=db.RefreshPostgresCatalog(cmd.Context(),p,path);err!=nil{return err}
+                }
+                if err:=db.RefreshProfile(cmd.Context(),p,path,databaseName,table,schema);err!=nil{return err}
+                if showAll&&p.IsMySQL(){if err:=refreshAllDatabases(cmd.Context(),s,db,p,path);err!=nil{return err}}
+                if p.IsPostgreSQL()&&len(active)>1{
+                    // Only reuse existing owners. Never open other databases to infer grants.
+                    for _,name:=range active[1:]{
+                        other:=p;other.Database=name
+                        socket,err:=db.Find(cmd.Context(),other);if err!=nil{return err};if socket==""{continue}
+                        if err=db.RefreshProfile(cmd.Context(),other,socket,name,"");err!=nil{return err}
+                    }
+                }
+                if databaseName==""&&schema==""{live=liveDatabases(cmd.Context(),db,p,path)}
             case p.IsAgent():
                 p,err=refreshAgentProfile(cmd.Context(),s,r,p);if err!=nil{return err}
             default:
@@ -53,23 +87,49 @@ func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db 
             }
         }
         snapshot,err:=deviceprofile.Read(s,p);if os.IsNotExist(err){return errors.New("no cached profile; connect to the device or run janus profile ID --refresh")};if err!=nil{return err}
-        if databaseName!=""{key:=database.ProfileKey(databaseName,table);section,ok:=snapshot.Sections[key];if !ok{return errors.New("metadata not cached; repeat with --refresh")};snapshot.Sections=map[string]deviceprofile.Section{key:section}}
-        if showAll{snapshot,err=allDatabaseProfiles(snapshot);if err!=nil{return err}}
-        if asJSON{return json.NewEncoder(cmd.OutOrStdout()).Encode(snapshot)}
+        if p.IsPostgreSQL()&&p.Database==""&&schema!=""{
+            for key:=range snapshot.Sections{
+                db,_,ok:=postgresSection(key);if !ok||key!=database.PostgresProfileKey(db,schema,table){continue}
+                if p.Database!=""&&p.Database!=db{return errors.New("multiple cached PostgreSQL databases; select one with --database")}
+                p.Database=db
+            }
+        }
+        if databaseName!=""||schema!=""{key:=database.ProfileKey(databaseName,table);if p.IsPostgreSQL(){key=database.PostgresProfileKey(p.Database,schema,table)};section,ok:=snapshot.Sections[key];if !ok{return errors.New("metadata not cached; repeat with --refresh")};snapshot.Sections=map[string]deviceprofile.Section{key:section}}
+        var instance *databaseInstance
+        if p.IsNetworkDatabase()&&databaseName==""&&schema==""{
+            summary:=instanceProfile(p,snapshot,live);instance=&summary
+        }
+        if showAll&&p.IsMySQL(){snapshot,err=allDatabaseProfiles(snapshot);if err!=nil{return err}}
+        if asJSON{
+            return json.NewEncoder(cmd.OutOrStdout()).Encode(struct{
+                deviceprofile.Snapshot
+                Instance *databaseInstance `json:"instance,omitempty"`
+            }{snapshot,instance})
+        }
         fmt.Fprintf(cmd.OutOrStdout(),"%s (%s/%s)\nCached observations only; not an access grant.\n",deviceprofile.SafeText(snapshot.Name),snapshot.Platform,snapshot.Type)
+        if instance!=nil{if err:=printInstance(cmd.OutOrStdout(),*instance);err!=nil{return err}}
         keys:=[]string{};for key:=range snapshot.Sections{if !p.IsMySQL()||key!="overview"{keys=append(keys,key)}};sort.Strings(keys)
         if _,ok:=snapshot.Sections["overview"];p.IsMySQL()&&ok{keys=append([]string{"overview"},keys...)}
+        if p.IsPostgreSQL()&&len(keys)>1{for i,key:=range keys{if key==database.PostgresCatalogKey{copy(keys[1:i+1],keys[:i]);keys[0]=key;break}}}
         for _,key:=range keys{
             section:=snapshot.Sections[key];freshness:="fresh";if section.Status=="failed"||time.Now().After(section.ExpiresAt){freshness="stale"}
             label:=key
             if p.IsMySQL()&&!showAll{label=mysqlSectionLabel(key)}
+            if p.IsPostgreSQL(){
+                if key==database.PostgresCatalogKey{label="Database list observation"}else if db,name,ok:=postgresSection(key);ok{label="PostgreSQL · "+db;if name!="*"{label+=" · "+name}}
+            }
             fmt.Fprintf(cmd.OutOrStdout(),"\n%s — %s, %s\nSource: %s\nObserved: %s\n",deviceprofile.SafeText(label),section.Status,freshness,section.Source,section.ObservedAt.Format(time.RFC3339))
             if section.Error!=""{fmt.Fprintln(cmd.OutOrStdout(),deviceprofile.SafeText(section.Error))}
+            if p.IsPostgreSQL()&&key==database.PostgresCatalogKey{
+                continue
+            }
             var value any
             if len(section.Data)==0||json.Unmarshal(section.Data,&value)!=nil{continue}
-            if p.IsMySQL(){
-                fmt.Fprintln(cmd.OutOrStdout(),mysqlAccessSummary(section.Data))
-                if fields,ok:=value.(map[string]any);ok{delete(fields,"access")}
+            if p.IsNetworkDatabase(){
+                summary:=mysqlAccessSummary(section.Data)
+                if p.IsPostgreSQL(){summary=strings.Replace(strings.Replace(summary,"MySQL","PostgreSQL",1),"Server read-only","Transaction read-only",1)}
+                fmt.Fprintln(cmd.OutOrStdout(),summary)
+                if fields,ok:=value.(map[string]any);ok{delete(fields,"access");if instance!=nil{delete(fields,"databases");delete(fields,"databaseAccess")}}
             }
             data,err:=json.MarshalIndent(value,"","  ");if err!=nil{return err}
             for _,line:=range strings.Split(string(data),"\n"){if _,err:=fmt.Fprintln(cmd.OutOrStdout(),deviceprofile.SafeText(line));err!=nil{return err}}
@@ -79,13 +139,14 @@ func addProfileCommands(root *cobra.Command,s store.Store,r janus.SSHRuntime,db 
     command.ValidArgsFunction=complete
     command.Flags().BoolVar(&onlyMobile,"mobile",false,"Limit profiles to Android, iOS and mobile SQLite devices")
     command.Flags().BoolVar(&refresh,"refresh",false,"Collect through an authorized connection; prompt if required")
-    command.Flags().BoolVar(&showAll,"show-all",false,"Show all visible database profiles; --refresh also collects their table directories")
+    command.Flags().BoolVar(&showAll,"show-all",false,"Show visible database profiles; refresh MySQL directories or already connected PostgreSQL databases")
     command.Flags().BoolVar(&asJSON,"json",false,"Print cached observations and timestamps as JSON")
-    command.Flags().StringVar(&databaseName,"database","","MySQL database whose table directory to inspect")
-    command.Flags().StringVar(&table,"table","","MySQL table whose columns, indexes and foreign keys to inspect")
+    command.Flags().StringVarP(&databaseName,"database","d","","MySQL or PostgreSQL database")
+    command.Flags().StringVar(&schema,"schema","","PostgreSQL schema (default public for --table)")
+    command.Flags().StringVar(&table,"table","","Table whose metadata to inspect")
     root.AddCommand(command)
     root.AddCommand(&cobra.Command{Use:"__profile-ssh ID",Hidden:true,Args:cobra.ExactArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
-        p,err:=s.Get(args[0]);if err!=nil{return err};if p.IsAgent()||p.IsMySQL(){return errors.New("not an SSH device")}
+        p,err:=s.Get(args[0]);if err!=nil{return err};if p.IsAgent()||p.IsNetworkDatabase(){return errors.New("not an SSH device")}
         collector,ok:=r.(sshProfileCollector);if !ok{return errors.New("profile collector unavailable")};return collector.CollectProfile(cmd.Context(),p)
     }})
 }

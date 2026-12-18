@@ -29,7 +29,7 @@ func(s Store)prepareAgentInstance(user,host string,port int,transport,expected,n
     if err:=Validate(p);err!=nil{return p,false,err}
     rows,err:=s.List();if err!=nil{return p,false,err};matches:=[]janus.Profile{}
     for _,row:=range rows{if !probe&&row.IsAgent()&&row.InstanceName==name&&Target(row)==Target(p){matches=append(matches,row)}}
-    for _,row:=range rows{if !row.IsMySQL()&&Target(row)==Target(p){p.CredentialSlot=row.CredentialSlot;break}}
+    for _,row:=range rows{if !row.IsNetworkDatabase()&&Target(row)==Target(p){p.CredentialSlot=row.CredentialSlot;break}}
     if len(matches)>1{return p,false,errors.New("multiple agent devices share this instance; connect by device ID")}
     if len(matches)==1{if expected!=""&&matches[0].DeviceType()!=expected{return p,false,errors.New("saved instance type differs from --type; type does not select an instance")};savedTransport:=matches[0].AgentTransport;if savedTransport==""{savedTransport="subsystem"};if explicitTransport&&savedTransport!=transport{return p,false,errors.New("saved agent transport differs; use connect with the saved device")};return matches[0],false,nil}
     var id [16]byte;if _,err:=rand.Read(id[:]);err!=nil{return p,false,err};id[6]=(id[6]&15)|64;id[8]=(id[8]&63)|128

@@ -4,7 +4,7 @@
 
 # Janus Confidential CLI
 
-Manage SSH hosts, MySQL databases, remote AI Agents and integrated Agent CLI accounts with native authentication.
+Manage SSH hosts, PostgreSQL and MySQL databases, remote AI Agents and integrated Agent CLI accounts with native authentication.
 
 - **Janus Confidential CLI never stores passwords itself; passwords are stored securely only in macOS Keychain.** Device configuration contains connection details only.
 - **Safer Agent CLI accounts.** Enter passwords in Janus native dialogs instead of AI conversations. Keychain storage and authorized sessions significantly reduce the risk of credential leakage.
@@ -74,7 +74,7 @@ The [entry point](cmd/janus/main.go) calls [pkg/cli.New](pkg/cli/root.go) to reg
 | [SSH terminal](internal/ssh/runtime.go) | Janus reuses an OpenSSH master and hands interactive terminals to system SSH. `disconnect` stops new sessions while existing channels can finish. |
 | [Personal agent sessions](pkg/cli/agent.go) | An [SSH channel](internal/ssh/subsystem.go) reaches Agenux via subsystem or stdio. The [desktop bridge](pkg/cli/desktop_bridge.go) streams newline-delimited JSON. [Exclusive recovery tokens](pkg/cli/session_keychain.go) are scoped by device, instance, principal and session. [Local MCP tools](internal/mcpshare/) require an explicit allowlist. |
 | [Delegated tasks](pkg/cli/agent_service.go) | `janus agent service` holds one authenticated connection with [separate owner and delegate sockets](internal/agentservice/service.go). `janus agent a2x` exposes one existing grant over [loopback A2A](internal/a2ahttp/). Agenux checks grants and task ownership. Grant IDs and session IDs have distinct roles. |
-| [Managed sessions](internal/sessionserve/serve.go) | `session serve` routes a saved resource to [CLI identity](internal/cliprovider/) or [MySQL](internal/sessionserve/mysql.go). Reads reuse a connected MySQL owner. Writes require separate approval for a specific database. Leases end on disconnect, idle expiry or revocation. |
+| [Managed sessions](internal/sessionserve/serve.go) | `session serve` routes a saved resource to [CLI identity](internal/cliprovider/) or [PostgreSQL and MySQL](internal/sessionserve/mysql.go). Reads reuse a connected database owner. Only MySQL supports writes, which require separate approval for a specific database. Leases end on disconnect, idle expiry or revocation. |
 | [Mobile SQLite](internal/mobilesqlite/session.go) | Janus selects a Flutter debug bridge, Android worker or consistent snapshot per database. Access starts read-only. Only eligible native Android connections can request separate write approval. SQLite is outside `session serve`. |
 | [Browser extension](browser-extension/) | Chrome or Edge launches the [local host](internal/website/host.go) through [Native Messaging](pkg/cli/browser.go). The host checks the site and document before the extension fills the form. |
 
@@ -110,17 +110,18 @@ return JSON. Available capabilities depend on the remote Agent server.
 
 <table>
 <tr><th width="320">Command</th><th>Purpose</th></tr>
-<tr><td><code>devices&nbsp;[--list|--json]&nbsp;[--mobile]</code></td><td>List SSH, MySQL and agent devices. Add <code>--mobile</code> to include Android, iOS and saved SQLite devices.</td></tr>
+<tr><td><code>devices&nbsp;[--list|--json]&nbsp;[--mobile]</code></td><td>List SSH, PostgreSQL, MySQL and agent devices. Add <code>--mobile</code> to include Android, iOS and saved SQLite devices.</td></tr>
 <tr><td><code>spawn&nbsp;USER@HOST&nbsp;[-p&nbsp;PORT]</code></td><td>Register a new device or connect to an existing one</td></tr>
+<tr><td><code>spawn&nbsp;pg&nbsp;USER@HOST</code></td><td>Register a PostgreSQL device and open an interactive session</td></tr>
 <tr><td><code>spawn&nbsp;mysql&nbsp;USER@HOST</code></td><td>Register a MySQL target and account; verify TLS and open a SQL session</td></tr>
 <tr><td><code>spawn&nbsp;agent&nbsp;USER@HOST</code></td><td>Register and connect to a remote Agent</td></tr>
-<tr><td><code>connect&nbsp;[ID|NAME]&nbsp;[--empty]</code></td><td>Connect to SSH, MySQL or an Agent; omit the target to select a device</td></tr>
+<tr><td><code>connect&nbsp;[ID|NAME]&nbsp;[--empty]</code></td><td>Connect to SSH, PostgreSQL, MySQL or an Agent; omit the target to select a device</td></tr>
 <tr><td><code>disconnect&nbsp;[ID|NAME&nbsp;...]</code></td><td>Stop master reuse; keep existing sessions; no argument opens the selector</td></tr>
 <tr><td><code>bridge&nbsp;[ID|NAME]</code></td><td>Bridge desktop clients to authenticated A2X/Pi sessions using newline-delimited JSON; omit the target to list agent devices</td></tr>
-<tr><td><code>remove&nbsp;[ID|NAME&nbsp;...]</code></td><td>Select devices or accounts when omitted; reject ambiguous names and referenced accounts; MySQL device removal retains its account</td></tr>
+<tr><td><code>remove&nbsp;[ID|NAME&nbsp;...]</code></td><td>Select devices or accounts when omitted; reject ambiguous names and referenced accounts; MySQL retains its account. PostgreSQL requests credential removal approval</td></tr>
 <tr><td><code>credential&nbsp;--rotate&nbsp;ID|NAME</code></td><td>Rotate credentials by account or device ID/name via native UI; preserve the old item</td></tr>
 <tr><td><code>credential&nbsp;[--json]</code></td><td>List accounts; --edit verifies a replacement password; --remove deletes an unreferenced account</td></tr>
-<tr><td><code>session&nbsp;list|close|revoke</code></td><td>List or terminate managed MySQL and CLI account sessions</td></tr>
+<tr><td><code>session&nbsp;list|close|revoke</code></td><td>List or terminate managed PostgreSQL, MySQL and CLI account sessions</td></tr>
 <tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>Change the unique, case-insensitive display name. SQLite filenames stay unchanged. Quote existing names with spaces. New names can span multiple words.</td></tr>
 <tr><td><code>help&nbsp;[command]</code>,&nbsp;<code>--help</code></td><td>Help without application initialization</td></tr>
 <tr><td><code>version</code>,&nbsp;<code>--version</code></td><td>Show version and build date</td></tr>
@@ -141,16 +142,61 @@ Agent spawning discovers instances accessible to the SSH user: one connects dire
 - Installation includes shell completion and `man janus`. See `janus help` for command details.
 
 
+## Database instances and sessions
+
+PostgreSQL and MySQL identify a device by engine, login, case-normalized host and port. Each device links to an account, a Keychain credential and one TLS policy. Selecting a database affects only that session.
+
+```sh
+janus connect DEVICE_ID -d orders
+janus connect DEVICE_ID --database reports
+janus session list
+janus profile DEVICE_ID --refresh
+janus profile DEVICE_ID -d orders --json
+```
+
+The offline profile lists database access, scope and observation status in `instance.databases`. Only explicit refresh checks live state. Active means a session has selected that MySQL database or a PostgreSQL connection is available for reuse. UNKNOWN means there is no reliable access observation. Refresh collects PostgreSQL details from connected databases. Use `-d NAME --refresh` for another database. MySQL refresh summarizes database grants. Add `--show-all --refresh` for table directories.
+
+Janus groups compatible legacy records on read and saves the migration on the next registry write. The first registered ID and name remain primary. The other IDs and names still work for connect and profile. Credential or TLS conflicts remain separate and require an explicit device ID. Use the primary ID to rename or remove a device. Refresh any cache that no longer matches the instance.
+
+## PostgreSQL
+
+```bash
+janus spawn postgres analyst@db.example.com -d app --tls verify --ca ./ca.pem --no-client
+janus devices
+janus rename DEVICE_ID pg_test
+janus connect pg_test -d app
+janus profile pg_test --refresh
+janus profile pg_test --database app --schema public --table orders --refresh
+janus profile pg_test --json
+janus disconnect pg_test
+```
+
+`spawn postgresql` also accepts `postgres` and `pg`. The default port is 5432. Use `-d` or `--database` to select a database. Without either flag, `spawn` tries the login role's name first. Only a missing database (SQLSTATE `3D000`) triggers one attempt at `postgres`. An explicit name, authentication failure, permission denial or network error never triggers a switch. Janus saves the device after successful authentication.
+
+Every successful `spawn`, `connect` or `\c` switch refreshes the databases that allow connections and grant CONNECT to the current user. Explicit `-d`, `--no-client` and reused connections also refresh the list.
+
+`janus connect DEVICE_ID` checks the live list before choosing. One database opens directly. Multiple databases open a searchable picker (press `/`) or require `-d NAME` in non-interactive mode. A failed lookup never selects from stale data. View the last observation offline with `janus profile DEVICE_ID` or add `--refresh` to update it.
+
+A PostgreSQL device is identified by login, host and port, for example `analyst@db.example.com:5432`. The `-d` option on `spawn` and `connect` selects a database for that connection only. Changing databases or renaming the device keeps its ID, Keychain credential and TLS settings. Rotate the credential with `janus credential --rotate DEVICE_ID`. Removing the last PostgreSQL device for a login requires approval to delete its selected Keychain credential.
+
+Use `--tls verify` or `--ca` for strict validation. The default `auto` verifies first. Trusting a certificate fingerprint or allowing plaintext after an explicit TLS refusal requires separate confirmation. Check the fingerprint independently. `--tls disabled` explicitly selects plaintext. Enter passwords only in the native window.
+
+End one SQL statement with `;`. Use `\?` for help, `\l` for databases, `\dn` for schemas, `\dt` for tables, `\dv` for views, `\d public.orders` for columns, `\du` for roles, `\x` for vertical output and `\q` to exit. `\c NAME` switches to another accessible database on the same device after the current transaction ends. Failed switches preserve the session. Results are limited to 1,000 rows or 1 MiB of values.
+
+`profile` reads cached metadata offline. `--refresh` collects server, TLS, role, schema, visible tables, column grants and row security without sampling business rows. Grant summaries cover the observed scope. Transaction read-only status and Janus authorization are separate. [Managed PostgreSQL sessions](docs/cli-integration.md#7-postgresql) are read-only.
+
 ## MySQL
 
 ```sh
-janus spawn mysql reader@db.example.com -p 3306 --database analytics
-janus connect DEVICE
+janus spawn mysql reader@db.example.com -p 3306 -d analytics
+janus connect DEVICE -d orders
 janus credential --json
 janus credential --rotate ACCOUNT
 janus session list
 janus session close SESSION_ID
 ```
+
+MySQL opens without a default database when you omit `-d`. Run `SHOW DATABASES;` and `USE orders;` to choose one within that session.
 
 Enter passwords only in the native window. Janus stores them in Keychain. New devices default to `--tls auto`, which checks system trust and the server address first.
 
@@ -209,7 +255,7 @@ Run `janus profile DEVICE_ID --refresh` for the account overview. Add `--databas
 
 ## Development
 
-Source builds require Go 1.22+ (or a newer version required by your macOS) and Xcode Command Line Tools with Swift.
+Source builds require Go 1.25+ (or a newer version required by your macOS) and Xcode Command Line Tools with Swift.
 
 ```sh
 go test ./...

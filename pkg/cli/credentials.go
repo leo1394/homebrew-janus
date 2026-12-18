@@ -25,7 +25,7 @@ import (
 func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cobra.Command{
     var rotate,edit,remove,asJSON,connect bool
     var add,iamHost,iamNamespace,environment,username,websiteURL,websiteDomain,accountName,browser string
-    command:=&cobra.Command{Use:"credential [--rotate|--edit|--remove|--connect] [ID|NAME]",Short:"Manage credentials by account or device ID/name.",Long:"List saved accounts and manage credentials. Omit ID|NAME with an operation to select an eligible account or device interactively.\n\n--rotate (also available as janus rotate) accepts an account or device ID/name. SSH and Agent devices rotate their SSH credentials; MySQL devices resolve to their linked account. SSH, MySQL and CLI replacement credentials are verified before selection; the old Keychain item is retained. Website passwords are staged until the user confirms login in the extension.\n--edit accepts only a MySQL, website or CLI provider account ID/name; website replacements require explicit user confirmation after testing.\n--remove deletes an unreferenced account and its selected Keychain credential (plus any staged website candidate). Previous credential items remain preserved. Use janus remove ID|NAME to remove an account or device.",Example:"  janus credential --add website --domain example.com --username alice\n  janus credential --connect ACCOUNT_ID\n  janus credential --rotate\n  janus credential --edit\n  janus credential --remove\n  janus credential --rotate macOS-Runner\n  janus credential --rotate ACCOUNT_ID\n  janus credential --edit ACCOUNT_ID\n  janus remove ACCOUNT_OR_DEVICE_ID",Args:cobra.MaximumNArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
+    command:=&cobra.Command{Use:"credential [--rotate|--edit|--remove|--connect] [ID|NAME]",Short:"Manage credentials by account or device ID/name.",Long:"List saved accounts and manage credentials. Omit ID|NAME with an operation to select an eligible account or device interactively.\n\n--rotate (also available as janus rotate) accepts an account or device ID/name. SSH and Agent devices rotate their SSH credentials; PostgreSQL and MySQL devices resolve to their linked account. SSH, PostgreSQL, MySQL and CLI replacement credentials are verified before selection; the old Keychain item is retained. Website passwords are staged until the user confirms login in the extension.\n--edit accepts only a PostgreSQL, MySQL, website or CLI provider account ID/name; website replacements require explicit user confirmation after testing.\n--remove deletes an unreferenced account and its selected Keychain credential (plus any staged website candidate). Previous credential items remain preserved. Use janus remove ID|NAME to remove an account or device.",Example:"  janus credential --add website --domain example.com --username alice\n  janus credential --connect ACCOUNT_ID\n  janus credential --rotate\n  janus credential --edit\n  janus credential --remove\n  janus credential --rotate macOS-Runner\n  janus credential --rotate ACCOUNT_ID\n  janus credential --edit ACCOUNT_ID\n  janus remove ACCOUNT_OR_DEVICE_ID",Args:cobra.MaximumNArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
         if add!=store.IAMProvider&&(cmd.Flags().Changed("iam-host")||cmd.Flags().Changed("iam-namespace")){return errors.New("IAM options require --add iam")}
         if add=="website"{
             if len(args)!=0{return errors.New("website add does not accept an existing account")}
@@ -59,7 +59,7 @@ func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cob
         if !rotate&&!edit&&!remove{
             if len(args)>0{return errors.New("specify --rotate, --edit or --remove")}
             rows,err:=s.Accounts();if err!=nil{return err};if asJSON{return json.NewEncoder(cmd.OutOrStdout()).Encode(rows)}
-            if len(rows)==0{fmt.Fprintln(cmd.OutOrStdout(),"No accounts saved. Add one with: janus spawn mysql USER@HOST");return nil}
+            if len(rows)==0{fmt.Fprintln(cmd.OutOrStdout(),"No accounts saved. Use janus spawn pg USER@HOST or janus spawn mysql USER@HOST");return nil}
             w:=tabwriter.NewWriter(cmd.OutOrStdout(),0,4,2,' ',0)
             fmt.Fprintln(w,"ID\tNAME\tPROVIDER\tUSER\tHOST\tPORT")
             for _,a:=range rows{fmt.Fprintf(w,"%s\t%s\t%s\t%s\t%s\t%d\n",a.ID,a.Name,a.Provider,a.User,a.Host,a.Port)};return w.Flush()
@@ -76,8 +76,10 @@ func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cob
         a,err:=s.Account(args[0])
         if err!=nil{
             if edit{return fmt.Errorf("--edit requires an account ID or name, not a device; run janus credential to list accounts: %w",err)}
-            rows,listErr:=s.List();if listErr!=nil{return listErr};p,resolveErr:=resolve(rows,args[0]);if resolveErr!=nil{return err}
-            if p.IsMySQL(){selectedDevice=p.ID;a,err=s.Account(p.AccountID);if err!=nil{return err}}else{
+            target:=args[0]
+            if rotate{alias,e:=s.DatabaseAlias(target);if e!=nil{return e};if alias!=""{target=alias}}
+            rows,listErr:=s.List();if listErr!=nil{return listErr};p,resolveErr:=resolve(rows,target);if resolveErr!=nil{return err}
+            if p.IsNetworkDatabase(){selectedDevice=p.ID;a,err=s.Account(p.AccountID);if err!=nil{return err}}else{
                 if !rotate{return errors.New("SSH devices support --rotate; use remove for SSH device removal")}
                 recovery,ok:=r.(interface{RecoverCredential(context.Context,janus.Profile)error});if !ok{return errors.New("runtime does not support credential rotation")}
                 if err:=recovery.RecoverCredential(cmd.Context(),p);err!=nil{return err}
@@ -104,9 +106,17 @@ func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cob
         }
         rows,err:=s.List();if err!=nil{return err}
         target,saved:=mysqlCredentialTarget(rows,a,selectedDevice)
-        secret,err:=database.MySQLPassword(cmd.Context(),replacement,db.Namespace,true,saved,target.ApprovalMode());if err!=nil{return err}
-        connection,err:=database.Open(cmd.Context(),target,secret);for i:=range secret{secret[i]=0}
-        if err!=nil{return errors.New("replacement credential verification failed; original selection retained; staged Keychain item retained")};connection.Close()
+        if a.Provider=="postgresql"&&saved.ID==""{return errors.New("select a saved PostgreSQL device to verify the replacement credential")}
+        if saved.IsPostgreSQL(){
+            active,err:=db.ActivePostgres(cmd.Context(),saved);if err!=nil{return err}
+            if len(active)==1{saved.Database=active[0]}
+        }
+        secret,err:=database.DatabasePassword(cmd.Context(),replacement,db.Namespace,true,saved,target.ApprovalMode());if err!=nil{return err}
+        if saved.IsPostgreSQL(){err=database.VerifyCredential(cmd.Context(),saved,secret)}else{
+            connection,openErr:=database.Open(cmd.Context(),target,secret);err=openErr;if err==nil{connection.Close()}
+        }
+        for i:=range secret{secret[i]=0}
+        if err!=nil{return errors.New("replacement credential verification failed; original selection retained; staged Keychain item retained")}
         if err:=s.ReplaceAccount(a,replacement);err!=nil{return err}
         fmt.Fprintln(cmd.OutOrStdout(),"Credential verified and replaced. Old Keychain item retained; previous database sessions are revoked.");return nil
     }}
@@ -130,10 +140,10 @@ func credentialCommand(s store.Store,r janus.SSHRuntime,db database.Runtime)*cob
     return command
 }
 func mysqlCredentialTarget(rows []janus.Profile,a store.Account,selected string)(database.Target,janus.Profile){
-    target:=database.Target{Host:a.Host,Port:a.Port,User:a.User}
+    target:=database.Target{Provider:a.Provider,Host:a.Host,Port:a.Port,User:a.User}
     var saved janus.Profile
     for _,p:=range rows{
-        if !p.IsMySQL()||p.AccountID!=a.ID||selected!=""&&p.ID!=selected{continue}
+        if !p.IsNetworkDatabase()||p.Type!=a.Provider||p.AccountID!=a.ID||selected!=""&&p.ID!=selected{continue}
         // Account-only rotation may cover multiple devices. Keep the original
         // verification target, but do not present one name for the whole account.
         if saved.ID!=""{return target,janus.Profile{}}
@@ -146,12 +156,12 @@ func mysqlCredentialTarget(rows []janus.Profile,a store.Account,selected string)
 func chooseCredentialTarget(rows []janus.Profile,accounts []store.Account,operation string,pick func([]selector.Candidate)(selector.Candidate,bool,error))(string,error){
     if operation!="rotate"&&operation!="edit"&&operation!="remove"{return "",errors.New("unknown credential operation")}
     candidates:=[]selector.Candidate{};targets:=map[string]string{};referenced:=map[string]bool{};supported:=map[string]bool{}
-    for _,a:=range accounts{supported[a.ID]=a.Provider=="mysql"||a.Provider==store.IAMProvider||a.Provider=="website"}
+    for _,a:=range accounts{supported[a.ID]=a.Provider=="mysql"||a.Provider=="postgresql"||a.Provider==store.IAMProvider||a.Provider=="website"}
     rows=append([]janus.Profile(nil),rows...)
     sort.SliceStable(rows,func(i,j int)bool{return janus.PlatformOrder(rows[i].DevicePlatform())<janus.PlatformOrder(rows[j].DevicePlatform())})
     for _,p:=range rows{
         if p.AccountID!=""{referenced[p.AccountID]=true}
-        eligible:=p.IsMySQL()&&supported[p.AccountID] || operation=="rotate"&&(p.IsAgent()||p.DevicePlatform()=="terminal"&&p.DeviceType()=="ssh")
+        eligible:=p.IsNetworkDatabase()&&supported[p.AccountID] || operation=="rotate"&&(p.IsAgent()||p.DevicePlatform()=="terminal"&&p.DeviceType()=="ssh")
         if operation!="rotate"||!eligible{continue}
         id:=displayID(p.ID);targets[id]=p.ID;candidates=append(candidates,selector.Candidate{Name:p.Name,Path:id,Detail:p.DeviceType()+" · "+store.Target(p)})
     }
@@ -167,7 +177,7 @@ func chooseCredentialTarget(rows []janus.Profile,accounts []store.Account,operat
     target,ok:=targets[selected.Path];if !ok{return "",errors.New("selected credential target no longer exists")};return target,nil
 }
 func databaseSessionCommand(cmd *cobra.Command,r database.Runtime,method,id string)error{
-    paths,err:=filepath.Glob(filepath.Join(r.Store.Root,"mysql","*.sock"));cliPaths,_:=filepath.Glob(filepath.Join(r.Store.Root,"cli","*.sock"));paths=append(paths,cliPaths...);websitePaths,_:=filepath.Glob(filepath.Join(r.Store.Root,"website","*.sock"));paths=append(paths,websitePaths...);if err!=nil{return err};all:=[]database.SessionInfo{}
+    paths,err:=filepath.Glob(filepath.Join(r.Store.Root,"mysql","*.sock"));pgPaths,_:=filepath.Glob(filepath.Join(r.Store.Root,"postgresql","*.sock"));paths=append(paths,pgPaths...);cliPaths,_:=filepath.Glob(filepath.Join(r.Store.Root,"cli","*.sock"));paths=append(paths,cliPaths...);websitePaths,_:=filepath.Glob(filepath.Join(r.Store.Root,"website","*.sock"));paths=append(paths,websitePaths...);if err!=nil{return err};all:=[]database.SessionInfo{}
     for _,path:=range paths{c,err:=database.Dial(cmd.Context(),path);if err!=nil{continue};reply,err:=c.Call(cmd.Context(),database.Request{Method:"list"});if err!=nil{c.Close();return err}
         if method=="list"{all=append(all,reply.Sessions...);c.Close();continue}
         for _,s:=range reply.Sessions{if s.ID==id{_,err:=c.Call(cmd.Context(),database.Request{Method:method,SessionID:id});c.Close();return err}};c.Close()

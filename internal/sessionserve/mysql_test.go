@@ -19,12 +19,13 @@ type fakeBackend struct{calls atomic.Int32;closed atomic.Bool;block bool;entered
 func(b *fakeBackend)Execute(ctx context.Context,e execution)(database.ReadResult,error){b.calls.Add(1);if b.block{close(b.entered);<-ctx.Done();return database.ReadResult{},ctx.Err()};return database.ReadResult{Rows:[][]*string{},RowCount:0},nil}
 func(b *fakeBackend)Close(){b.closed.Store(true)}
 type harness struct{s store.Store;p janus.Profile;b *fakeBackend;writer *io.PipeWriter;reader *io.PipeReader;decoder *json.Decoder;done chan error;cancel context.CancelFunc}
-func newHarness(t *testing.T,b *fakeBackend,idle time.Duration)*harness{
+func newHarness(t *testing.T,b *fakeBackend,idle time.Duration)*harness{return databaseHarness(t,b,idle,"mysql")}
+func databaseHarness(t *testing.T,b *fakeBackend,idle time.Duration,provider string)*harness{
     t.Helper();dir,err:=os.MkdirTemp("/private/tmp","jsql-");if err!=nil{t.Fatal(err)};t.Cleanup(func(){os.RemoveAll(dir)})
-    s:=store.Store{Root:dir};p,a,_,err:=s.PrepareMySQL("fixture","localhost",3306,"test","","verify");if err!=nil{t.Fatal(err)};p,err=s.RegisterMySQL(p,a);if err!=nil{t.Fatal(err)}
+    s:=store.Store{Root:dir};p,a,_,err:=s.PrepareDatabase(provider,"fixture","localhost",3306,"test","","verify");if err!=nil{t.Fatal(err)};p,err=s.RegisterDatabase(p,a);if err!=nil{t.Fatal(err)}
     input,writer:=io.Pipe();reader,output:=io.Pipe();ctx,cancel:=context.WithCancel(context.Background())
     h:=&harness{s:s,p:p,b:b,writer:writer,reader:reader,decoder:json.NewDecoder(reader),done:make(chan error,1),cancel:cancel}
-    go func(){defer output.Close();h.done<-serveMySQL(ctx,s,"",input,output,idle,func(context.Context,store.Account,janus.Profile,string,leaseRequest,time.Duration)(backend,error){return b,nil})}()
+    go func(){defer output.Close();h.done<-serveDatabase(provider,ctx,s,"",input,output,idle,func(context.Context,store.Account,janus.Profile,string,leaseRequest,time.Duration)(backend,error){return b,nil})}()
     t.Cleanup(func(){cancel();writer.Close();reader.Close()});return h
 }
 func(h *harness)send(t *testing.T,method string,p any){t.Helper();if err:=json.NewEncoder(h.writer).Encode(map[string]any{"version":1,"requestID":"test","method":method,"parameters":p});err!=nil{t.Fatal(err)}}

@@ -18,12 +18,12 @@ func TestMySQLRegistrationAndAccountIsolation(t *testing.T){
     after,_:=os.ReadFile(filepath.Join(s.Root,"devices.json"));if string(before)!=string(after){t.Fatal("prepare wrote account/device before authentication")}
     p,err=s.RegisterMySQL(p,a);if err!=nil{t.Fatal(err)}
     if sameCredential(ssh,p){t.Fatal("database shares SSH credential")}
-    q,b,pending,err:=s.PrepareMySQL("reader","example.com",3306,"other","");if err!=nil||!pending||b.ID!=a.ID{t.Fatal("same account not reused",err)}
-    q,err=s.RegisterMySQL(q,b);if err!=nil{t.Fatal(err)}
+    q,b,pending,err:=s.PrepareMySQL("reader","example.com",3306,"other","");if err!=nil||pending||b.ID!=a.ID||q.ID!=p.ID||q.Database!="other"{t.Fatal("instance not reused",err)}
+    if _,err=s.RegisterMySQL(q,b);err==nil{t.Fatal("duplicate registration")}
     if !sameCredential(p,q){t.Fatal("database account relation missing")}
     var referenced *AccountReferencedError
     err=s.RemoveAccount(a.ID,func(Account)error{t.Fatal("referenced credential deletion attempted");return nil})
-    if !errors.As(err,&referenced)||len(referenced.Devices)!=2||referenced.Devices[0].ID!=p.ID||referenced.Devices[1].ID!=q.ID{t.Fatal("reference list incomplete",err)}
+    if !errors.As(err,&referenced)||len(referenced.Devices)!=1||referenced.Devices[0].ID!=p.ID{t.Fatal("reference list incomplete",err)}
     _,_,pending,err=s.PrepareMySQL("reader","example.com",3306,"analytics","");if err!=nil||pending{t.Fatal("existing device not found",err)}
     called:=false;if err:=s.Remove(p.ID,func(_ janus.Profile)error{called=true;return nil});err!=nil||called{t.Fatal("shared database credential removed",err)}
     accounts,err:=s.Accounts();if err!=nil||len(accounts)!=1{t.Fatal("account metadata lost",err)}
@@ -45,7 +45,7 @@ func TestMySQLTransportPersistence(t *testing.T){
     if _,_,_,err=prepare("verify");err==nil{t.Fatal("strict request silently reused a pin")}
     saved,_,pending,err=prepare("auto");if err!=nil||pending||saved!=next{t.Fatal("pin was not persisted",err)}
     other,_,pending,err:=s.PrepareMySQL("reader","db.example",3306,"other","","auto")
-    if err!=nil||!pending||other.DatabaseTLSPin!=""{t.Fatal("new device inherited another device's pin")}
+    if err!=nil||pending||other.ID!=p.ID||other.DatabaseTLSPin!=pin{t.Fatal("session did not inherit its instance pin")}
     rotated:=strings.Repeat("cd",32)
     next,err=s.SaveMySQLTransport(next,a,"auto",rotated);if err!=nil{t.Fatal(err)}
     if current,err:=s.Get(p.ID);err!=nil||current!=next||current.DatabaseTLSPin!=rotated{t.Fatal("fingerprint rotation not persisted")}

@@ -33,16 +33,35 @@ func(s *Sessions)CollectProfile(ctx context.Context,database,table string)(devic
         queries["foreignKeys"]="SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE"+where+" AND REFERENCED_TABLE_NAME IS NOT NULL LIMIT 1001"
     }
     data:=map[string]any{};for key,sql:=range queries{result,err:=s.Query(request,session.ID,sql);if err!=nil{return failure("metadata query failed, denied or exceeded limits")};data[key]=result}
-    data["access"]=s.profileAccess(request,session.ID,database,table)
+    if database==""{
+        // Evaluate all database summaries against one observation of the grants
+        // and active roles. Raw grant statements stay local to this call.
+        type observation struct{result Result;err error}
+        cache:=map[string]observation{}
+        once:=func(q string)(Result,error){
+            if previous,ok:=cache[q];ok{return previous.result,previous.err}
+            result,err:=s.Query(request,session.ID,q);cache[q]=observation{result,err}
+            return result,err
+        }
+        data["access"]=observeAccess(once,"","")
+        access:=map[string]Access{}
+        for _,row:=range data["databases"].(Result).Rows{
+            if request.Err()!=nil{break}
+            if len(row)==1&&row[0]!=nil&&*row[0]!=""{access[*row[0]]=observeAccess(once,*row[0],"")}
+        }
+        data["databaseAccess"]=access
+    }else{data["access"]=s.profileAccess(request,session.ID,database,table)}
     if s.authorize!=nil{if err:=s.authorize();err!=nil{return failure("metadata authorization revoked")}}
     if s.admit!=nil{if err:=s.admit();err!=nil{return failure("metadata device changed")}}
     if !s.Accepting(){return failure("metadata collection stopped after disconnect")}
     return deviceprofile.Observation(source,"ok",data,15*time.Minute),nil
 }
-func(r Runtime)RefreshProfile(ctx context.Context,p janus.Profile,path,database,table string)error{
+func(r Runtime)RefreshProfile(ctx context.Context,p janus.Profile,path,database,table string,schemas ...string)error{
+    schema:="";key:=ProfileKey(database,table)
+    if p.IsPostgreSQL(){if len(schemas)>0{schema=schemas[0]};database=p.Database;key=PostgresProfileKey(database,schema,table)}
     client,err:=Dial(ctx,path);if err!=nil{return err};defer client.Close()
-    response,err:=client.Call(ctx,Request{Method:"profile",Database:database,Table:table});if err!=nil{return err}
+    response,err:=client.Call(ctx,Request{Method:"profile",Database:database,Schema:schema,Table:table});if err!=nil{return err}
     if response.DeviceID!=p.ID||response.Binding!=Binding(p)||response.Profile==nil{return errors.New("metadata owner identity mismatch")}
-    if err:=deviceprofile.Merge(r.Store,p,map[string]deviceprofile.Section{ProfileKey(database,table):*response.Profile});err!=nil{return err}
+    if err:=deviceprofile.Merge(r.Store,p,map[string]deviceprofile.Section{key:*response.Profile});err!=nil{return err}
     if response.Profile.Status=="failed"{return errors.New(response.Profile.Error)};return nil
 }

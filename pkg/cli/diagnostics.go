@@ -161,6 +161,8 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
         return set("The upgraded version is not selected by PATH.","Active executable selection","Adjust PATH using the installation paths reported above, then check:","janus version")
     case strings.HasPrefix(path,"janus upgrade")&&(strings.Contains(lower,"upgrade failed")||strings.Contains(lower,"post-upgrade")):
         return set("Upgrade did not complete successfully.","Installation or post-upgrade verification","Inspect the installed version and the diagnostic before retrying; the installation may already have changed.","janus version")
+    case strings.Contains(lower,"postgresql")&&strings.Contains(lower,"sqlstate 3d000"):
+        return set("PostgreSQL database does not exist.","Database selection","Specify an existing database with -d NAME or --database NAME.")
     case strings.Contains(lower,"database connection failed"):
         return set("Database connection failed.","Database connection setup","Check the network, TLS configuration and native authentication prompt. This diagnostic does not identify which of those checks failed; do not disable TLS without confirming the cause.")
     case strings.Contains(lower,"checksum"),strings.Contains(lower,"signature"):

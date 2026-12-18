@@ -5,7 +5,7 @@ import Darwin
 
 // Display only. Keychain lookup and storage always use the original binding.
 private func mysqlDeviceName(_ request: [String: String]) -> String? {
-    guard request["provider"] == "mysql", let name = request["deviceName"],
+    guard ["mysql", "postgresql"].contains(request["provider"] ?? ""), let name = request["deviceName"],
           !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 800,
           name.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil else { return nil }
     return name
@@ -26,6 +26,12 @@ private func mysqlApprovalReason(_ binding: String, _ deviceName: String?, datab
                      "连接 \(target)\n当前连接默认允许本机 Agent 读取该 MySQL 账户可访问的所有库表")
 }
 
+private func postgresApprovalReason(_ binding: String, _ deviceName: String?) -> String {
+    let target = deviceName.map { localized("PostgreSQL device “\($0)”", "PostgreSQL 设备“\($0)”") } ?? "PostgreSQL (\(binding))"
+    return localized("connect to \(target)\nThe local Agent can read permitted tables in this database",
+                     "连接 \(target)\n本机 Agent 可读取当前数据库中获准访问的表")
+}
+
 private func confirmMySQLTransport(_ request: [String: String], _ binding: String, _ parent: pid_t, _ team: String) throws -> Never {
     let fingerprint = request["fingerprint"] ?? ""
     let previous = request["previousFingerprint"] ?? ""
@@ -38,8 +44,9 @@ private func confirmMySQLTransport(_ request: [String: String], _ binding: Strin
     let dialog = NSAlert()
     dialog.alertStyle = .warning
     let plain = fingerprint.isEmpty
-    dialog.messageText = plain ? localized("MySQL encryption unavailable", "MySQL 连接无法加密") :
-        (previous.isEmpty ? localized("Cannot verify MySQL server identity", "无法验证 MySQL 服务器身份") : localized("MySQL server certificate changed", "MySQL 服务器证书已更换"))
+    let engine = request["provider"] == "postgresql" ? "PostgreSQL" : "MySQL"
+    dialog.messageText = plain ? localized("\(engine) encryption unavailable", "\(engine) 连接无法加密") :
+        (previous.isEmpty ? localized("Cannot verify \(engine) server identity", "无法验证 \(engine) 服务器身份") : localized("\(engine) server certificate changed", "\(engine) 服务器证书已更换"))
     // Trust changes still require the actual server address.
     var details = (mysqlDeviceName(request).map { $0 + "\n" } ?? "") + binding + "\n\n"
     if plain {
@@ -82,7 +89,7 @@ func runDatabaseCredential() -> Never {
         let data = FileHandle.standardInput.readData(ofLength: 8193)
         guard data.count <= 8192,
               let request = try JSONSerialization.jsonObject(with: data) as? [String: String],
-              Set(request.keys).isSubset(of: ["accountId", "host", "user", "port", "operation", "namespace", "tlsMode", "provider", "environment", "iamNamespace", "legacyIAMDelete", "websiteOrigin", "browser", "candidateAccountId", "sqlDatabase", "sqlTask", "sqlIdleMinutes", "sqlAccess", "fingerprint", "previousFingerprint", "deviceName"]),
+              Set(request.keys).isSubset(of: ["accountId", "host", "user", "port", "operation", "namespace", "tlsMode", "provider", "environment", "iamNamespace", "legacyIAMDelete", "websiteOrigin", "browser", "candidateAccountId", "sqlDatabase", "sqlTask", "sqlIdleMinutes", "sqlAccess", "fingerprint", "previousFingerprint", "deviceName", "targetDatabase"]),
               let account = request["accountId"], account.range(of: "^account:[a-f0-9]{32}$", options: .regularExpression) != nil,
               let host = request["host"], host.range(of: "^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$", options: .regularExpression) != nil,
               let user = request["user"], !user.isEmpty, user.utf8.count <= 254, user.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }),
@@ -91,6 +98,10 @@ func runDatabaseCredential() -> Never {
         let provider = request["provider"] ?? "mysql"
         let environment = request["environment"] ?? ""
         let isCLI = provider == "iam"
+        let isPostgres = provider == "postgresql"
+        let targetDatabase = isPostgres ? request["targetDatabase"] ?? "" : ""
+        guard targetDatabase.utf8.count <= 63, targetDatabase.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil else { fail("invalid database name") }
+        let databaseSuffix = targetDatabase.isEmpty ? "" : "/" + targetDatabase
         let iamNamespace = request["iamNamespace"] ?? ""
         if isCLI {
             let labels = host.split(separator: ".", omittingEmptySubsequences: false)
@@ -100,7 +111,7 @@ func runDatabaseCredential() -> Never {
                   iamNamespace.range(of: #"^[a-z][a-z0-9-]{0,31}\z"#, options: .regularExpression) != nil,
                   (request["tlsMode"] ?? "verify") == "verify" else { fail("invalid IAM binding") }
         } else {
-            guard (provider == "website" || provider == "mysql") && environment.isEmpty && iamNamespace.isEmpty else { fail("invalid provider binding") }
+            guard (provider == "website" || provider == "mysql" || isPostgres) && environment.isEmpty && iamNamespace.isEmpty else { fail("invalid provider binding") }
         }
         let isWebsite = provider == "website"
         if !isWebsite && user.range(of: "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$", options: .regularExpression) == nil { fail("invalid account username") }
@@ -110,12 +121,12 @@ func runDatabaseCredential() -> Never {
             guard let url = URLComponents(string: websiteOrigin), ["http", "https"].contains(url.scheme ?? ""), url.host?.lowercased() == host.lowercased(), (url.port ?? (url.scheme == "http" ? 80 : 443)) == number, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, url.path.isEmpty, ["", "Chrome", "Edge"].contains(browser) else { fail("invalid website origin binding") }
         }
         if isWebsite && operation == "read" { try checkedWebsiteBrowser(parent, browser) }
-        let kind = isWebsite ? localized("Website", "网站") : (isCLI ? "CLI IAM" : "MySQL")
+        let kind = isWebsite ? localized("Website", "网站") : (isCLI ? "CLI IAM" : isPostgres ? "PostgreSQL" : "MySQL")
         let tlsMode = request["tlsMode"] ?? "verify"
-        guard ["verify", "disabled"].contains(tlsMode) || (provider == "mysql" && ["auto", "pinned"].contains(tlsMode)) else { fail("invalid TLS mode") }
+        guard ["verify", "disabled"].contains(tlsMode) || ((provider == "mysql" || isPostgres) && ["auto", "pinned"].contains(tlsMode)) else { fail("invalid TLS mode") }
         if operation == "transport" {
-            guard provider == "mysql", tlsMode == "auto", request["fingerprint"] != nil, request["previousFingerprint"] != nil else { fail("invalid transport request") }
-            try confirmMySQLTransport(request, user + "@" + host.lowercased() + ":" + port, parent, team)
+            guard provider == "mysql" || isPostgres, tlsMode == "auto", request["fingerprint"] != nil, request["previousFingerprint"] != nil else { fail("invalid transport request") }
+            try confirmMySQLTransport(request, user + "@" + host.lowercased() + ":" + port + databaseSuffix, parent, team)
         }
         let transportNotice = tlsMode == "disabled" ? localized("\nTLS disabled: this connection is not encrypted.", "\nTLS 已禁用：此连接未加密。") :
             (tlsMode == "pinned" ? localized("\nTLS uses the saved server certificate fingerprint.", "\nTLS 使用已保存的服务器证书指纹。") : "")
@@ -129,7 +140,7 @@ func runDatabaseCredential() -> Never {
         } else if !sqlTask.isEmpty || !sqlIdle.isEmpty || !sqlAccess.isEmpty { fail("missing SQL authorization scope") }
         let namespace = request["namespace"] ?? ""
         guard namespace.isEmpty || namespace.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { fail("invalid database namespace") }
-        let service = (isWebsite ? "app.janus.confidential.cli.website.password.v1:" : isCLI ? "app.janus.confidential.cli.cliprovider.password.v1:" : "app.janus.confidential.cli.mysql.password.v1:") + (namespace.isEmpty ? "" : "development:" + namespace + ":") + account
+        let service = (isWebsite ? "app.janus.confidential.cli.website.password.v1:" : isCLI ? "app.janus.confidential.cli.cliprovider.password.v1:" : isPostgres ? "app.janus.confidential.cli.postgresql.password.v1:" : "app.janus.confidential.cli.mysql.password.v1:") + (namespace.isEmpty ? "" : "development:" + namespace + ":") + account
         let binding = isWebsite ? websiteOrigin + " · " + user : (isCLI ? "https://\(host) · \(iamNamespace) · \(environment) · \(user)" : user + "@" + host.lowercased() + ":" + port)
         let deviceName = mysqlDeviceName(request)
         let websiteTransportNotice = isWebsite && websiteOrigin.hasPrefix("http://") ? localized("\nHTTP: this website connection is not encrypted.", "\nHTTP：此网站连接未加密。") : ""
@@ -172,7 +183,7 @@ func runDatabaseCredential() -> Never {
             var access: SecAccess?
             try checked(SecKeychainItemCopyAccess(saved, &access))
             guard let access, policyIsProtected(access), try partitionIsCurrent(access, "teamid:" + team) else { fail("database credential access policy mismatch; explicit recovery required") }
-            let reason = provider == "mysql"
+            let reason = isPostgres ? postgresApprovalReason(binding + databaseSuffix, deviceName) : provider == "mysql"
                 ? mysqlApprovalReason(binding, deviceName, database: sqlDatabase, access: sqlAccess, idle: sqlIdle)
                 : localized("Connect to \(kind) as \(binding)", "以 \(binding) 连接 \(kind)") + transportNotice + websiteNotice + websiteTransportNotice
             secret = try authorizedSecret(authorize: { authorize(reason, parent: parent) }, read: {
@@ -184,11 +195,12 @@ func runDatabaseCredential() -> Never {
         } else {
             guard operation == "enroll" else { fail("database credential is missing; explicit recovery required") }
             let dialog = NSAlert()
-            dialog.icon = isWebsite ? NSImage(systemSymbolName: "globe", accessibilityDescription: "Website") : isCLI ? NSWorkspace.shared.icon(forFile: "/System/Applications/Utilities/Terminal.app") : NSImage(data: Data(base64Encoded: mysqlDialogIconData)!)
+            dialog.icon = isWebsite ? NSImage(systemSymbolName: "globe", accessibilityDescription: "Website") : isCLI ? NSWorkspace.shared.icon(forFile: "/System/Applications/Utilities/Terminal.app") : isPostgres ? NSImage(systemSymbolName: "cylinder", accessibilityDescription: "PostgreSQL") : NSImage(data: Data(base64Encoded: mysqlDialogIconData)!)
             dialog.messageText = localized("Janus Confidential CLI - Save confidentially", "Janus Confidential CLI - 安全保存")
             let targetText = isCLI ? "\(kind) · https://\(host)\n" + localized("Environment: \(environment) · Account: \(user)", "环境：\(environment) · 账号：\(user)") : "\(kind) · \(deviceName ?? binding)"
             dialog.informativeText = targetText + "\n\n" + (isCLI ? localized("The password is saved only in macOS Keychain. The account is registered after sign-in verification.", "密码仅保存在 macOS 钥匙串，登录验证成功后登记账户。") : localized("The password is saved only in macOS Keychain. The device is registered after connection verification.", "密码仅保存在 macOS 钥匙串，连接验证成功后登记设备。"))
             if isWebsite { dialog.informativeText = "\(websiteOrigin)\n\(user)\n\n" + localized("Save in macOS Keychain. Website login remains unverified; submit only on the approved website.", "保存到 macOS 钥匙串。网站登录尚未验证；请仅在批准的网站提交。") + websiteTransportNotice }
+            if isPostgres { dialog.informativeText += localized("\nThe local Agent can read permitted tables in this database.", "\n本机 Agent 可读取当前数据库中获准访问的表。") }
             dialog.informativeText += transportNotice
             dialog.addButton(withTitle: localized("Save", "保存"));dialog.addButton(withTitle: localized("Cancel", "取消"))
             dialog.buttons[0].keyEquivalent = "\r";dialog.buttons[0].bezelColor = .systemBlue

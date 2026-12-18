@@ -39,7 +39,7 @@ type Snapshot struct {
     Sections map[string]Section `json:"sections"`
 }
 func identity(s store.Store,p janus.Profile)(string,error){
-    p.Name="";p.LastSession="";p.PersistSeconds=0
+    p=p.DeviceRecord();p.Name="";p.LastSession="";p.PersistSeconds=0
     var revision uint64
     if p.AccountID!=""{a,err:=s.Account(p.AccountID);if err!=nil{return "",err};revision=uint64(a.Revision)}
     data,_:=json.Marshal(struct{Device janus.Profile;Revision uint64}{p,revision});sum:=sha256.Sum256(data);return hex.EncodeToString(sum[:]),nil
