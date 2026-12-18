@@ -1,4 +1,4 @@
-package cli
+package sqlresult
 
 import (
     "bufio"
@@ -7,12 +7,11 @@ import (
     "strings"
 
     "github.com/rivo/uniseg"
-    "github.com/leo1394/homebrew-janus/internal/mobilesqlite/engine"
 )
 
 // Format only the display of .schema. The original SQL is never executed or
 // rewritten in the database and remains available verbatim in JSON mode.
-func sqliteSchema(out io.Writer,r engine.Result,width int,vertical bool)error{
+func sqliteSchema(out io.Writer,r Result,width int,vertical bool)error{
     w:=bufio.NewWriter(out)
     for i,row:=range r.Rows{
         if len(row)!=1||row[0].Type!="text"{return errors.New("invalid SQLite schema result")}
@@ -104,7 +103,7 @@ func sqliteDDL(sql string,width int)[]string{
         }
         if strings.HasPrefix(token,"--"){
             if line.Len()>0{line.WriteByte(' ')}
-            line.WriteString(sqliteText(strings.TrimSuffix(token,"\r")))
+            line.WriteString(Text(strings.TrimSuffix(token,"\r")))
             flush();continue
         }
         if token=="("{
@@ -123,7 +122,7 @@ func sqliteDDL(sql string,width int)[]string{
             }
         }
         if line.Len()>0&&space&&token!=","&&token!=")"&&token!=";"{line.WriteByte(' ')}
-        line.WriteString(sqliteText(token))
+        line.WriteString(Text(token))
         switch{
         case kind=="TABLE"&&depth==1&&(token=="("||token==","):
             flush();indent="  "

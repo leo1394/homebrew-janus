@@ -1,6 +1,7 @@
 package cli
 
 import (
+    "github.com/leo1394/homebrew-janus/internal/sqlresult"
     "bufio"
     "context"
     "errors"
@@ -14,7 +15,6 @@ import (
     "github.com/spf13/cobra"
     "golang.org/x/term"
     "github.com/leo1394/homebrew-janus/internal/database"
-    "github.com/leo1394/homebrew-janus/internal/mobilesqlite/engine"
     "github.com/leo1394/homebrew-janus/internal/selector"
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
@@ -71,14 +71,14 @@ func postgresMeta(line string)(string,error){
 }
 
 func printPostgres(out io.Writer,r database.Result,mode string)error{
-    if len(r.Columns)==0{_,err:=fmt.Fprintln(out,sqliteText(r.Command));return err}
-    result:=engine.Result{Columns:r.Columns}
+    if len(r.Columns)==0{_,err:=fmt.Fprintln(out,sqlresult.Text(r.Command));return err}
+    result:=sqlresult.Result{Columns:r.Columns}
     for _,row:=range r.Rows{
-        values:=make([]engine.Cell,len(row))
-        for i,v:=range row{if v==nil{values[i].Type="null"}else{values[i]=engine.Cell{Type:"text",Value:*v}}}
+        values:=make([]sqlresult.Cell,len(row))
+        for i,v:=range row{if v==nil{values[i].Type="null"}else{values[i]=sqlresult.Cell{Type:"text",Value:*v}}}
         result.Rows=append(result.Rows,values)
     }
-    if err:=printSQLite(out,result,mode);err!=nil{return err}
+    if err:=sqlresult.Print(out,result,mode);err!=nil{return err}
     if r.Truncated{_,err:=fmt.Fprintln(out,"Results truncated at 1000 rows or 1 MiB.");return err}
     return nil
 }
@@ -145,7 +145,7 @@ func postgresREPL(cmd *cobra.Command,r database.Runtime,p janus.Profile,path str
     f,ok:=cmd.InOrStdin().(*os.File);interactive:=ok&&term.IsTerminal(int(f.Fd()))
     mode:="table";var statement strings.Builder
     for{
-        if interactive{prompt:="postgresql["+sqliteText(p.Database)+"]> ";if statement.Len()>0{prompt="    -> "};fmt.Fprint(info,prompt)}
+        if interactive{prompt:="postgresql["+sqlresult.Text(p.Database)+"]> ";if statement.Len()>0{prompt="    -> "};fmt.Fprint(info,prompt)}
         if !input.Scan(){break}
         line:=strings.TrimSpace(input.Text());var query string
         if statement.Len()==0&&line==""{continue}
@@ -157,7 +157,7 @@ func postgresREPL(cmd *cobra.Command,r database.Runtime,p janus.Profile,path str
             case strings.HasPrefix(line,"\\c "):
                 next,sid,profile,err:=switchPGClient(cmd,r,p,strings.TrimSpace(line[3:]),c,id)
                 if err!=nil{fmt.Fprintln(info,err);continue}
-                c.Close();c,id,p=next,sid,profile;fmt.Fprintln(info,"Connected to",sqliteText(p.Database));continue
+                c.Close();c,id,p=next,sid,profile;fmt.Fprintln(info,"Connected to",sqlresult.Text(p.Database));continue
             default:query,err=postgresMeta(line);if err!=nil{fmt.Fprintln(info,err);continue}
             }
         }else{

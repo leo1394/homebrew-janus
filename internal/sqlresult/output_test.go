@@ -1,4 +1,4 @@
-package cli
+package sqlresult
 
 import (
     "bytes"
@@ -7,13 +7,12 @@ import (
     "testing"
 
     "github.com/rivo/uniseg"
-    "github.com/leo1394/homebrew-janus/internal/mobilesqlite/engine"
 )
 
 func TestSQLiteGridAlignment(t *testing.T){
-    result:=engine.Result{
+    result:=Result{
         Columns:[]string{"id","店名","state"},
-        Rows:[][]engine.Cell{
+        Rows:[][]Cell{
             {{Type:"integer",Value:"7"},{Type:"text",Value:"上海"},{Type:"null"}},
             {{Type:"integer",Value:"123"},{Type:"text",Value:"A"},{Type:"float",Value:"0.5"}},
         },
@@ -39,9 +38,9 @@ func TestSQLiteGridAlignment(t *testing.T){
 
 func TestSQLiteWideValuesStayWithinTerminal(t *testing.T){
     value:=strings.Repeat("上海🚀e\u0301",12)
-    result:=engine.Result{
+    result:=Result{
         Columns:[]string{"planId","extraInfo","extraInfo","very_long_column_name_with_a_suffix"},
-        Rows:[][]engine.Cell{{
+        Rows:[][]Cell{{
             {Type:"text",Value:"P123"},{Type:"text",Value:value},
             {Type:"text",Value:"x\ny\tz"},{Type:"blob",Value:"aabb",Size:2},
         }},Truncated:true,
@@ -60,26 +59,26 @@ func TestSQLiteWideValuesStayWithinTerminal(t *testing.T){
 }
 
 func TestSQLiteOutputModes(t *testing.T){
-    r:=engine.Result{Columns:[]string{"id"},Rows:[][]engine.Cell{{{Type:"integer",Value:"9223372036854775807"}}}}
+    r:=Result{Columns:[]string{"id"},Rows:[][]Cell{{{Type:"integer",Value:"9223372036854775807"}}}}
     var out bytes.Buffer
-    if err:=printSQLite(&out,r,"vertical");err!=nil{t.Fatal(err)}
+    if err:=Print(&out,r,"vertical");err!=nil{t.Fatal(err)}
     if !strings.Contains(out.String(),"id: 9223372036854775807"){t.Fatal(out.String())}
     out.Reset()
-    if err:=printSQLite(&out,r,"json");err!=nil{t.Fatal(err)}
+    if err:=Print(&out,r,"json");err!=nil{t.Fatal(err)}
     want,_:=json.Marshal(r)
     if out.String()!=string(want)+"\n"{t.Fatal("JSON output changed")}
     out.Reset()
-    if err:=printSQLite(&out,engine.Result{Columns:r.Columns},"table");err!=nil{t.Fatal(err)}
+    if err:=Print(&out,Result{Columns:r.Columns},"table");err!=nil{t.Fatal(err)}
     if out.String()!="Empty set\n"{t.Fatal(out.String())}
     out.Reset()
-    if err:=printSQLite(&out,engine.Result{Changes:1},"table");err!=nil{t.Fatal(err)}
+    if err:=Print(&out,Result{Changes:1},"table");err!=nil{t.Fatal(err)}
     if out.String()!="Query OK, 1 row affected\n"{t.Fatal(out.String())}
 }
 
 func TestSQLiteMetadataWrapsOneLongValue(t *testing.T){
-    result:=engine.Result{Columns:[]string{"Name","Default"},Rows:[][]engine.Cell{
-        sqliteFields("state","1"),sqliteFields("memo",strings.Repeat("上海",10)),
-        sqliteFields("city",strings.Repeat("北京",10)),sqliteFields("code","2"),
+    result:=Result{Columns:[]string{"Name","Default"},Rows:[][]Cell{
+        Fields("state","1"),Fields("memo",strings.Repeat("上海",10)),
+        Fields("city",strings.Repeat("北京",10)),Fields("code","2"),
     }}
     var out bytes.Buffer
     if err:=renderSQLite(&out,result,32,false,true);err!=nil{t.Fatal(err)}
@@ -88,19 +87,5 @@ func TestSQLiteMetadataWrapsOneLongValue(t *testing.T){
         !strings.Contains(text,"4 rows in set")||strings.Contains(text,"+\n+"){t.Fatal(text)}
     for _,line:=range strings.Split(text,"\n"){
         if strings.HasPrefix(line,"|")&&uniseg.StringWidth(line)!=32{t.Errorf("misaligned %q",line)}
-    }
-}
-
-func TestSQLiteVerticalTerminator(t *testing.T){
-    for _,tc:=range []struct{input,want string;vertical bool}{
-        {"SELECT *\nFROM plan LIMIT 5\\G\n","SELECT *\nFROM plan LIMIT 5;",true},
-        {"SELECT '\\G';","SELECT '\\G';",false},
-        {"SELECT '\\G","",false},
-        {"SELECT 1 -- \\G\n","",false},
-        {"SELECT 1 /* \\G","",false},
-        {"SELECT 1; -- \\G","SELECT 1; -- \\G",false},
-    }{
-        sql,vertical:=sqliteStatement(tc.input)
-        if sql!=tc.want||vertical!=tc.vertical{t.Errorf("%q produced %q, vertical=%v",tc.input,sql,vertical)}
     }
 }

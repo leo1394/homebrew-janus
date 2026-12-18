@@ -1,4 +1,4 @@
-package cli
+package sqlresult
 
 import (
     "bufio"
@@ -11,21 +11,20 @@ import (
 
     "github.com/rivo/uniseg"
     "golang.org/x/term"
-    "github.com/leo1394/homebrew-janus/internal/mobile"
-    "github.com/leo1394/homebrew-janus/internal/mobilesqlite/engine"
+    "unicode"
 )
 
-func printSQLite(out io.Writer,r engine.Result,mode string)error{
-    return printSQLiteCommand(out,r,mode,"")
+func Print(out io.Writer,r Result,mode string)error{
+    return PrintCommand(out,r,mode,"")
 }
 
-func sqliteFields(fields ...string)[]engine.Cell{
-    row:=make([]engine.Cell,len(fields))
-    for i,v:=range fields{row[i]=engine.Cell{Type:"text",Value:v}}
+func Fields(fields ...string)[]Cell{
+    row:=make([]Cell,len(fields))
+    for i,v:=range fields{row[i]=Cell{Type:"text",Value:v}}
     return row
 }
 
-func printSQLiteCommand(out io.Writer,r engine.Result,mode,dot string)error{
+func PrintCommand(out io.Writer,r Result,mode,dot string)error{
     if mode=="json"{return json.NewEncoder(out).Encode(r)}
     width:=100
     if f,ok:=out.(*os.File);ok{
@@ -41,16 +40,16 @@ func printSQLiteCommand(out io.Writer,r engine.Result,mode,dot string)error{
 }
 
 // Keep raw PRAGMA results intact for SQL queries and JSON consumers.
-func sqliteMetadata(r engine.Result)engine.Result{
+func sqliteMetadata(r Result)Result{
     labels:=map[string]string{"cid":"ID","name":"Name","type":"Type","notnull":"Not null","dflt_value":"Default","pk":"PK",
         "seq":"Seq","unique":"Unique","origin":"Origin","partial":"Partial"}
     columns:=append([]string(nil),r.Columns...)
     for i,key:=range r.Columns{
         if label:=labels[key];label!=""{columns[i]=label}
     }
-    rows:=make([][]engine.Cell,len(r.Rows))
+    rows:=make([][]Cell,len(r.Rows))
     for i,row:=range r.Rows{
-        rows[i]=append([]engine.Cell(nil),row...)
+        rows[i]=append([]Cell(nil),row...)
         if len(row)!=len(columns){continue}
         for j,cell:=range row{
             var label string
@@ -60,7 +59,7 @@ func sqliteMetadata(r engine.Result)engine.Result{
             case "origin":
                 switch cell.Value{case "c":label="INDEX";case "u":label="UNIQUE";case "pk":label="PRIMARY KEY"}
             }
-            if label!=""{rows[i][j]=engine.Cell{Type:"text",Value:label}}
+            if label!=""{rows[i][j]=Cell{Type:"text",Value:label}}
         }
     }
     r.Columns=columns;r.Rows=rows
@@ -69,19 +68,19 @@ func sqliteMetadata(r engine.Result)engine.Result{
 
 var sqliteWhitespace=strings.NewReplacer("\r","\\r","\n","\\n","\t","\\t")
 
-func sqliteText(value string)string{
-    return mobile.Safe(sqliteWhitespace.Replace(value))
+func Text(value string)string{
+    return strings.Map(func(r rune)rune{if unicode.IsControl(r)||unicode.In(r,unicode.Cf){return -1};return r},sqliteWhitespace.Replace(value))
 }
 
-func sqliteCell(cell engine.Cell)string{
+func sqliteCell(cell Cell)string{
     switch cell.Type{
     case "null":return "NULL"
-    case "blob":return fmt.Sprintf("BLOB(%d) %s",cell.Size,sqliteText(cell.Value))
-    default:return sqliteText(cell.Value)
+    case "blob":return fmt.Sprintf("BLOB(%d) %s",cell.Size,Text(cell.Value))
+    default:return Text(cell.Value)
     }
 }
 
-func renderSQLite(out io.Writer,r engine.Result,width int,vertical,metadata bool)error{
+func renderSQLite(out io.Writer,r Result,width int,vertical,metadata bool)error{
     w:=bufio.NewWriter(out)
     if len(r.Columns)==0{
         fmt.Fprintf(w,"Query OK, %d %s affected\n",r.Changes,sqliteRows(r.Changes))
@@ -91,7 +90,7 @@ func renderSQLite(out io.Writer,r engine.Result,width int,vertical,metadata bool
         names:=make([]string,len(r.Columns))
         widths:=make([]int,len(names))
         for i,col:=range r.Columns{
-            names[i]=sqliteText(col)
+            names[i]=Text(col)
             widths[i]=uniseg.StringWidth(names[i])
         }
         rows:=make([][]string,len(r.Rows))
@@ -127,7 +126,7 @@ func renderSQLite(out io.Writer,r engine.Result,width int,vertical,metadata bool
     return sqliteSummary(w,r)
 }
 
-func sqliteSummary(w *bufio.Writer,r engine.Result)error{
+func sqliteSummary(w *bufio.Writer,r Result)error{
     if n:=int64(len(r.Rows));n>0{
         fmt.Fprintf(w,"%d %s in set\n",n,sqliteRows(n))
     }else if !r.Truncated{fmt.Fprintln(w,"Empty set")}
@@ -140,14 +139,14 @@ func sqliteRows(n int64)string{
     return "rows"
 }
 
-func sqliteGrid(w *bufio.Writer,names []string,rows [][]string,widths []int,cells [][]engine.Cell,wrap int){
+func sqliteGrid(w *bufio.Writer,names []string,rows [][]string,widths []int,cells [][]Cell,wrap int){
     var border strings.Builder
     border.WriteByte('+')
     for _,n:=range widths{
         border.WriteString(strings.Repeat("-",n+2))
         border.WriteByte('+')
     }
-    line:=func(values []string,types []engine.Cell){
+    line:=func(values []string,types []Cell){
         w.WriteByte('|')
         for i,value:=range values{
             padding:=strings.Repeat(" ",widths[i]-uniseg.StringWidth(value))

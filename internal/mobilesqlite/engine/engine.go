@@ -2,6 +2,7 @@
 package engine
 
 import (
+    "github.com/leo1394/homebrew-janus/internal/sqlresult"
     "context"
     "encoding/hex"
     "encoding/json"
@@ -31,17 +32,8 @@ type Request struct {
     Identity string `json:"identity,omitempty"`
     Write bool `json:"write,omitempty"`
 }
-type Cell struct {
-    Type string `json:"type"`
-    Value string `json:"value,omitempty"`
-    Size int `json:"size,omitempty"`
-}
-type Result struct {
-    Columns []string `json:"columns"`
-    Rows [][]Cell `json:"rows"`
-    Truncated bool `json:"truncated"`
-    Changes int64 `json:"changes,omitempty"`
-}
+type Cell = sqlresult.Cell
+type Result = sqlresult.Result
 type Candidate struct {
     ID string `json:"id"`
     Name string `json:"name"`

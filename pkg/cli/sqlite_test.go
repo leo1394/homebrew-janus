@@ -1,6 +1,7 @@
 package cli
 
 import (
+    "github.com/leo1394/homebrew-janus/internal/sqlresult"
     "bufio"
     "bytes"
     "context"
@@ -56,7 +57,7 @@ func TestSQLiteStatementBoundary(t *testing.T){
         {"SELECT ';' -- ;",false},{"SELECT 'a'';b';--tail",true},{"SELECT [a;b]",false},
         {"SELECT 1 /* ; */",false},{"SELECT 1; /* end */",true},{"SELECT '\\';",true},
     }{
-        if statementComplete(tc.sql,true)!=tc.complete{t.Errorf("wrong boundary %q",tc.sql)}
+        if sqlresult.StatementComplete(tc.sql,true)!=tc.complete{t.Errorf("wrong boundary %q",tc.sql)}
     }
     if !sqlComplete("SELECT 1; # trailing comment")||sqlComplete("SELECT '\\';"){t.Fatal("MySQL quoting changed")}
 }
@@ -77,7 +78,7 @@ func TestSQLiteOfflineProfile(t *testing.T){
 func TestSQLiteOutputFiltersTerminalControls(t *testing.T){
     var out bytes.Buffer
     result:=engine.Result{Columns:[]string{"x\x1b"},Rows:[][]engine.Cell{{{Type:"text",Value:"\x1b[31m\r\u202etest"}}}}
-    if err:=printSQLite(&out,result,"table");err!=nil{t.Fatal(err)}
+    if err:=sqlresult.Print(&out,result,"table");err!=nil{t.Fatal(err)}
     if strings.ContainsAny(out.String(),"\x1b\r\u202e"){t.Fatal("unsafe control character displayed")}
 }
 
@@ -172,4 +173,18 @@ func TestSQLiteRenameRejectsInvalidAndDuplicateNames(t *testing.T){
         p,err:=resolve(rows,id);if err!=nil||p.Name!=name{t.Fatalf("unexpected mutation for %s: %q %v",id,p.Name,err)}
     }
     if _,err=execute(t,st,"rename",other.ID,"Build Server");err!=nil{t.Fatal(err)}
+}
+
+func TestSQLiteVerticalTerminator(t *testing.T){
+    for _,tc:=range []struct{input,want string;vertical bool}{
+        {"SELECT *\nFROM plan LIMIT 5\\G\n","SELECT *\nFROM plan LIMIT 5;",true},
+        {"SELECT '\\G';","SELECT '\\G';",false},
+        {"SELECT '\\G","",false},
+        {"SELECT 1 -- \\G\n","",false},
+        {"SELECT 1 /* \\G","",false},
+        {"SELECT 1; -- \\G","SELECT 1; -- \\G",false},
+    }{
+        sql,vertical:=sqliteStatement(tc.input)
+        if sql!=tc.want||vertical!=tc.vertical{t.Errorf("%q produced %q, vertical=%v",tc.input,sql,vertical)}
+    }
 }

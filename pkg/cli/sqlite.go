@@ -1,6 +1,7 @@
 package cli
 
 import (
+    "github.com/leo1394/homebrew-janus/internal/sqlresult"
     "bufio"
     "context"
     "encoding/json"
@@ -173,9 +174,9 @@ func sqliteProfile(cmd *cobra.Command,s store.Store,r *mobile.Runtime,p janus.Pr
     fmt.Fprintln(out,displayTable(fields))
     result:=engine.Result{Columns:[]string{"Table","Columns","Indexes"}}
     for _,table:=range t.Tables{
-        result.Rows=append(result.Rows,sqliteFields(table.Name,strings.Join(table.Columns,", "),strings.Join(table.Indexes,", ")))
+        result.Rows=append(result.Rows,sqlresult.Fields(table.Name,strings.Join(table.Columns,", "),strings.Join(table.Indexes,", ")))
     }
-    if err=printSQLite(out,result,"table");err!=nil{return err}
+    if err=sqlresult.Print(out,result,"table");err!=nil{return err}
     if t.Partial{fmt.Fprintln(out,"Partial schema")}
     return nil
 }
@@ -183,11 +184,11 @@ func sqliteProfile(cmd *cobra.Command,s store.Store,r *mobile.Runtime,p janus.Pr
 func sqliteInfo(out io.Writer,s *sqlite.Session,mode string)error{
     rights:="read-only";if s.Writable(){rights="read-write"}
     result:=engine.Result{Columns:[]string{"Property","Value"},Rows:[][]engine.Cell{
-        sqliteFields("Application",s.App),sqliteFields("Database",s.Database),sqliteFields("Name",s.Name),
-        sqliteFields("Provider",s.Provider),sqliteFields("Access",rights),sqliteFields("User version",s.Version),
+        sqlresult.Fields("Application",s.App),sqlresult.Fields("Database",s.Database),sqlresult.Fields("Name",s.Name),
+        sqlresult.Fields("Provider",s.Provider),sqlresult.Fields("Access",rights),sqlresult.Fields("User version",s.Version),
     }}
-    if s.Captured!=nil{result.Rows=append(result.Rows,sqliteFields("Snapshot captured",s.Captured.Format(time.RFC3339)))}
-    return printSQLiteCommand(out,result,mode,".info")
+    if s.Captured!=nil{result.Rows=append(result.Rows,sqlresult.Fields("Snapshot captured",s.Captured.Format(time.RFC3339)))}
+    return sqlresult.PrintCommand(out,result,mode,".info")
 }
 
 func sqliteDatabases(out io.Writer,s *sqlite.Session,mode string)error{
@@ -195,16 +196,16 @@ func sqliteDatabases(out io.Writer,s *sqlite.Session,mode string)error{
     for _,e:=range s.Entries{
         provider:=s.Route(e);if provider==""{provider="unavailable"}
         current:="";if e.ID==s.Database{current="*"}
-        result.Rows=append(result.Rows,sqliteFields(e.ID,e.Name,provider,current))
+        result.Rows=append(result.Rows,sqlresult.Fields(e.ID,e.Name,provider,current))
     }
-    return printSQLiteCommand(out,result,mode,".databases")
+    return sqlresult.PrintCommand(out,result,mode,".databases")
 }
 
 // A trailing \G is a display request only when it terminates unquoted SQL.
 func sqliteStatement(buf string)(string,bool){
-    if statementComplete(buf,true){return buf,false}
+    if sqlresult.StatementComplete(buf,true){return buf,false}
     trimmed:=strings.TrimSpace(buf)
-    if sql,ok:=strings.CutSuffix(trimmed,"\\G");ok&&statementComplete(sql+";",true){
+    if sql,ok:=strings.CutSuffix(trimmed,"\\G");ok&&sqlresult.StatementComplete(sql+";",true){
         return sql+";",true
     }
     return "",false
@@ -340,6 +341,6 @@ func sqliteShell(cmd *cobra.Command,st store.Store,s *sqlite.Session,reader *buf
             fmt.Fprintln(cmd.ErrOrStderr(),err);continue
         }
         if !valid(){return errors.New("SESSION_EXPIRED")}
-        if err=printSQLiteCommand(out,result,resultMode,dot);err!=nil{return err}
+        if err=sqlresult.PrintCommand(out,result,resultMode,dot);err!=nil{return err}
     }
 }

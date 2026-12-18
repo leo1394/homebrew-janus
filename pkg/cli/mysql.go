@@ -1,6 +1,7 @@
 package cli
 
 import (
+    "github.com/leo1394/homebrew-janus/internal/sqlresult"
     "bufio"
     "context"
     "encoding/json"
@@ -131,16 +132,7 @@ func mysqlProfileREPL(cmd *cobra.Command,r database.Runtime,p janus.Profile,path
 }
 // A terminator must be outside quoted literals and comments. SQL is never split
 // and replayed: the driver independently rejects multiple statements.
-func sqlComplete(s string)bool{return statementComplete(s,false)}
-func statementComplete(s string,sqlite bool)bool{
-    var quote byte;line,block:=false,false;last:=byte(0)
-    for i:=0;i<len(s);i++{c:=s[i]
-        if line{if c=='\n'{line=false};continue};if block{if c=='*'&&i+1<len(s)&&s[i+1]=='/'{block=false;i++};continue}
-        if quote!=0{if !sqlite&&c=='\\'{i++;continue};if c==quote{if i+1<len(s)&&s[i+1]==quote{i++}else{quote=0}};continue}
-        if sqlite&&c=='['{quote=']';last=c;continue};if !sqlite&&c=='#'{line=true;continue};if c=='-'&&i+1<len(s)&&s[i+1]=='-'&&(sqlite||i+2<len(s)&&s[i+2]<=' '){line=true;i++;continue};if c=='/'&&i+1<len(s)&&s[i+1]=='*'{block=true;i++;continue}
-        if c=='\''||c=='"'||c=='`'{quote=c;last=c;continue};if c>' '{last=c}
-    };return quote==0&&!block&&last==';'
-}
+func sqlComplete(s string)bool{return sqlresult.StatementComplete(s,false)}
 func addMySQLCommands(root *cobra.Command,r database.Runtime){
     root.AddCommand(&cobra.Command{Use:"__mysql-owner",Aliases:[]string{"__postgresql-owner"},Hidden:true,Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{var start database.Startup;decoder:=json.NewDecoder(io.LimitReader(cmd.InOrStdin(),100<<10));decoder.DisallowUnknownFields();if err:=decoder.Decode(&start);err!=nil{return errors.New("invalid database startup")};if err:=r.RunOwner(cmd.Context(),start);err!=nil{if writeErr:=database.WriteStartupFailure(cmd.OutOrStdout(),err);writeErr!=nil{return writeErr};return &reportedBatchError{"database owner startup failed"}};return nil}})
     session:=&cobra.Command{Use:"session",Short:"Manage PostgreSQL, MySQL, CLI provider and website authenticated sessions."}
