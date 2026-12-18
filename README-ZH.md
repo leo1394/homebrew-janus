@@ -59,6 +59,16 @@ janus connect 'Build Server'
 
 ## 架构
 
+### 核心模块与可选插件
+
+Janus Core 默认提供 SSH、A2X Agent、MySQL、PostgreSQL 和 CLI IAM 服务。需要连接 Android、iOS 设备或查看移动应用的 SQLite 数据库时，运行 `janus plugin install mobile` 安装 Janus Mobile。
+
+![Janus Core 的设备、会话、凭据和插件管理模块，以及内置服务与按需安装的 Janus Mobile 插件](assets/architecture-modules-zh-CN.png)
+
+[查看矢量图](assets/architecture-modules-zh-CN.svg) · [高清 PNG](assets/architecture-modules-zh-CN.png) · [Mermaid 源图](assets/architecture-modules-zh-CN.mmd)
+
+### 连接与授权
+
 Janus 在 macOS 上运行。从左侧的调用方出发，沿紫色箭头可以找到处理请求的 Go 命令和会话组件，沿青色箭头可以看到它访问的资源。底部金色虚线标出本机依赖，包括私有存储、Swift 原生助手和系统钥匙串。
 
 ![Janus 连接与授权架构。终端可访问 SSH 和移动 SQLite，个人会话与委派任务分别接入 Agenux，托管会话访问 MySQL 或 IAM，浏览器扩展在核验后填表。](assets/architecture-zh-CN.png)

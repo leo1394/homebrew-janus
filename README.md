@@ -59,6 +59,16 @@ Each listing checks each protocol, host and port combination once, with up to ei
 
 ## Architecture
 
+### Core modules and optional plugins
+
+Janus Core includes SSH, A2X Agent, MySQL, PostgreSQL and CLI IAM. To connect to Android or iOS devices or inspect a mobile app's SQLite database, install Janus Mobile with `janus plugin install mobile`.
+
+![Janus Core manages devices, sessions, credentials and plugins. The diagram shows built-in services and the optional Janus Mobile plugin.](assets/architecture-modules-en.png)
+
+[View SVG](assets/architecture-modules-en.svg) · [High-resolution PNG](assets/architecture-modules-en.png) · [Mermaid source](assets/architecture-modules-en.mmd)
+
+### Connections and authorization
+
 Janus runs on macOS. Follow the purple arrows from each caller to the Go command and session component that handle its request. Teal arrows lead to the target resources. Dashed gold lines connect the local dependencies below, including private storage, the native Swift helper and macOS Keychain.
 
 ![Janus access architecture. Terminal users reach SSH hosts and mobile SQLite. Personal sessions and delegated tasks take separate paths to Agenux. Managed sessions access MySQL or IAM. Browser extensions fill verified forms.](assets/architecture-en.png)

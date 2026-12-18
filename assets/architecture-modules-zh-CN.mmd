@@ -1,0 +1,64 @@
+flowchart LR
+    subgraph CLI["Janus Confidential CLI"]
+        direction LR
+        subgraph DEFAULT["默认安装"]
+            direction TB
+            subgraph CORE["Janus Core"]
+                direction LR
+                Device["Device Registry<br/>设备管理"]
+                Profile["Profile<br/>设备画像"]
+                Session["Session Manager<br/>会话管理"]
+                Credential["Credential Manager<br/>凭据管理"]
+                Plugin["Plugin Manager<br/>插件管理"]
+            end
+            subgraph BUILTIN["内置服务"]
+                direction LR
+                SSH["SSH"]
+                A2X["A2X Agent"]
+                MYSQL["MySQL"]
+                PG["PostgreSQL"]
+                IAM["CLI IAM"]
+            end
+        end
+        subgraph OPTIONAL["Optional Plugins · 按需安装"]
+            direction TB
+            subgraph MOBILE["Mobile Plugin · janus-mobile"]
+                direction TB
+                subgraph FEATURES[" "]
+                    direction LR
+                    Android["Android"]
+                    IOS["iOS"]
+                    SQLite["Mobile SQLite"]
+                end
+                style FEATURES fill:transparent,stroke:transparent
+                Worker["SQLite Worker<br/>共享资源"]
+                SQLite --> Worker
+            end
+            Future["未来扩展插件"]
+        end
+        Plugin --> OPTIONAL
+        InstallExample["安装 Mobile 插件 · janus plugin install mobile"]
+        BUILTIN ~~~ InstallExample
+    end
+    style CLI fill:#ffffff,stroke:#94accd
+    style DEFAULT fill:transparent,stroke:transparent
+    style CORE fill:#e7f0ff,stroke:#6595df
+    style BUILTIN fill:#e2f5ef,stroke:#57ae91
+    style OPTIONAL fill:#fff2d9,stroke:#dfa94b
+    style MOBILE fill:#f0eaff,stroke:#a18bd7
+    style Future fill:#ffe6ae,stroke:#cf942a,stroke-dasharray:5 4
+    style Device fill:#d4e6ff,stroke:#a5c8f6
+    style Profile fill:#cdf0f9,stroke:#99d6e8
+    style Session fill:#e0e1ff,stroke:#b6bcf5
+    style Credential fill:#d4eafa,stroke:#a7cbea
+    style Plugin fill:#c6dafe,stroke:#86afe6
+    style SSH fill:#c0efdf,stroke:#57ae91
+    style A2X fill:#cbf0ee,stroke:#57ae91
+    style MYSQL fill:#d4edfa,stroke:#a7cbea
+    style PG fill:#d8e6fc,stroke:#86afe6
+    style IAM fill:#dcf1cb,stroke:#90bc7e
+    style Android fill:#d6f1e3,stroke:#57ae91
+    style IOS fill:#dce8ff,stroke:#86afe6
+    style SQLite fill:#e1d6fc,stroke:#aa93da
+    style Worker fill:#d8d9fc,stroke:#a8a7e2
+    style InstallExample fill:#182f50,color:#f4f9ff,stroke:#182f50
