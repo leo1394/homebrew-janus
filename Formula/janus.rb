@@ -2,14 +2,14 @@
 class Janus < Formula
   desc "SSH hosts and AI Agents with macOS Keychain authentication"
   homepage "https://github.com/leo1394/homebrew-janus"
-  url "https://github.com/leo1394/homebrew-janus/releases/download/v0.3.1/janus_0.3.1_darwin_universal.tar.gz"
-  version "0.3.1"
-  sha256 "4975ba540d3976c55c35c160f7d531f6d1da432ebd498f89846ce86bafaa56ba"
+  url "https://github.com/leo1394/homebrew-janus/releases/download/v0.4.0/janus_0.4.0_darwin_universal.tar.gz"
+  version "0.4.0"
+  sha256 "6ac6224502f8bf88ee194c745294beb5364dcd57b85ead453cc8102c3bb0125e"
   license "Apache-2.0"
 
   bottle do
-    root_url "https://github.com/leo1394/homebrew-janus/releases/download/v0.3.1"
-    sha256 cellar: :any_skip_relocation, arm64_golden_gate: "1be0be3f1f9d0211f3f9489fbe3c74083ed0a9e7f33999f7f7eda5de9292f9a6"
+    root_url "https://github.com/leo1394/homebrew-janus/releases/download/v0.4.0"
+    sha256 cellar: :any_skip_relocation, arm64_golden_gate: "977e6c223498f53c695fd40c7a0904baa5b7e7743106ad82e76ada9ede317b67"
   end
 
   depends_on :macos
@@ -26,7 +26,7 @@ class Janus < Formula
   end
 
   test do
-    expected = "Janus Confidential CLI version 0.3.1 (2026-12-18)\nhttps://github.com/leo1394/homebrew-janus\n"
+    expected = "Janus Confidential CLI version 0.4.0 (2026-12-18)\nhttps://github.com/leo1394/homebrew-janus\n"
     assert_equal expected, shell_output("#{bin}/janus version")
     assert_equal expected, shell_output("#{bin}/janus --version")
     assert_match "Usage:", shell_output("#{bin}/janus --help")
