@@ -13,6 +13,7 @@ import (
     "runtime"
     "strings"
 
+    "github.com/leo1394/homebrew-janus/internal/download"
     "github.com/leo1394/homebrew-janus/internal/metadata"
     "github.com/leo1394/homebrew-janus/internal/mobileapi"
     "github.com/spf13/cobra"
@@ -21,10 +22,14 @@ import (
 
 type asset struct{Version,URL,Digest string;Size int}
 
+func(a asset)archive()download.Asset{
+    return download.Asset{URL:a.URL,SHA256:a.Digest,Size:int64(a.Size),Limit:maxArchive,Slot:"janus-mobile-"+runtime.GOARCH,Label:"Janus Mobile "+a.Version}
+}
+
 // Resolve only official, stable release assets. Never execute PATH plugins.
 func latest(ctx context.Context)(asset,error){
-    data,e:=download(ctx,"https://api.github.com/repos/leo1394/homebrew-janus/releases/latest",1<<20,false)
-    if e!=nil{return asset{},e}
+    data,e:=download.Metadata(ctx,download.LatestURL)
+    if e!=nil{return asset{},fmt.Errorf("MOBILE_PLUGIN_DOWNLOAD: release metadata %w",e)}
     return parseRelease(data)
 }
 
@@ -70,7 +75,9 @@ func (m *Manager)install(cmd *cobra.Command,upgrade,ask bool)error{
         answer,e:=bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
         if e!=nil||!strings.EqualFold(strings.TrimSpace(answer),"y")&&!strings.EqualFold(strings.TrimSpace(answer),"yes"){return missing}
     }
-    data,e:=download(cmd.Context(),a.URL,a.Size,true);if e!=nil{return e}
+    data,e:=download.Archive(cmd.Context(),a.archive(),cmd.ErrOrStderr())
+    if e!=nil{return fmt.Errorf("MOBILE_PLUGIN_DOWNLOAD: plugin archive %w",e)}
+    if f,ok:=cmd.ErrOrStderr().(*os.File);ok&&term.IsTerminal(int(f.Fd())){fmt.Fprintln(f,"==> Verifying signature and notarization")}
     if e=m.activate(cmd,a,data,upgrade);e!=nil{return e}
     fmt.Fprintln(cmd.ErrOrStderr(),"Installed Janus Mobile",a.Version)
     return nil

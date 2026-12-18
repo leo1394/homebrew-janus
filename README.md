@@ -130,8 +130,9 @@ return JSON. Available capabilities depend on the remote Agent server.
 <tr><td><code>upgrade&nbsp;[--yes]</code></td><td>Check stable releases and update an owned installation</td></tr>
 </table>
 
-`upgrade` never silently approves non-interactive updates or downgrades. It
-respects Homebrew ownership. Standalone upgrades verify release checksums and update the CLI, helpers, manuals and completions together; manually installed `PREFIX/bin/janus` binaries can initialize installer metadata. Source builds need a rebuild.
+`upgrade` never silently approves non-interactive updates or downgrades. For Homebrew installs, Janus compares the local Formula with the latest stable GitHub release.
+If the Formula is behind, Janus fast-forwards only its owning tap over HTTPS with a 45-second timeout. It upgrades only Janus and skips the global `brew update` and package index refresh.
+Standalone upgrades verify release checksums and update the CLI, helpers, manuals and completions together. Manually installed `PREFIX/bin/janus` binaries can initialize installer metadata. Source builds need a rebuild.
 
 ## Usage notes
 
@@ -288,6 +289,8 @@ janus plugin remove mobile
 ```
 
 Janus downloads the native macOS architecture and verifies SHA-256, Developer ID, notarization and protocol compatibility. Removal keeps registered devices. Open sessions retain their version. Plain `devices`, help and completion never launch the plugin. Missing plugins return `MOBILE_PLUGIN_REQUIRED` in scripts, agent sessions and JSON mode. Set `JANUS_NONINTERACTIVE=1` to suppress install prompts in automated terminals. Mobile targets never fall back to SSH.
+
+Plugin downloads and standalone `janus upgrade` use macOS `/usr/bin/curl`. Janus retries transient failures up to twice and shows progress on terminal stderr. Repeating the command can resume an interrupted download when the server supports byte ranges. Janus checks release metadata online and verifies SHA-256 before reusing a cached archive. It keeps one verified archive per component and architecture under `~/Library/Caches/Janus/downloads/`. Homebrew manages its own Core downloads.
 
 Use `make package-mobile` for both plugin architectures or `make package` for Core and plugins. Development builds retain Go debug information. Release builds strip it. Build with `-tags janus_no_plugins` to disable plugin downloads and execution. Ad-hoc builds are for isolated tests and cannot pass production installation checks.
 

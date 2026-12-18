@@ -7,7 +7,6 @@ import (
     "errors"
     "fmt"
     "io"
-    "net/http"
     "os"
     "os/exec"
     "path/filepath"
@@ -19,6 +18,7 @@ import (
 
     "github.com/spf13/cobra"
     "golang.org/x/term"
+    "github.com/leo1394/homebrew-janus/internal/download"
     "github.com/leo1394/homebrew-janus/internal/metadata"
 )
 
@@ -35,11 +35,9 @@ func Compare(current,latest string)(int,error){
     for i:=range a{if a[i]<b[i]{return -1,nil};if a[i]>b[i]{return 1,nil}};return 0,nil
 }
 type release struct{Tag string `json:"tag_name"`;Prerelease bool `json:"prerelease"`;Draft bool `json:"draft"`}
-func latest(ctx context.Context,client *http.Client,url string)(string,error){
-    request,err:=http.NewRequestWithContext(ctx,"GET",url,nil);if err!=nil{return "",err};request.Header.Set("Accept","application/vnd.github+json")
-    response,err:=client.Do(request);if err!=nil{return "",fmt.Errorf("release check failed: %w",err)};defer response.Body.Close()
-    if response.StatusCode!=200{return "",fmt.Errorf("release check failed: HTTP %d (the project may have no published release)",response.StatusCode)}
-    var r release;if err:=json.NewDecoder(io.LimitReader(response.Body,1<<20)).Decode(&r);err!=nil{return "",fmt.Errorf("invalid release metadata: %w",err)}
+func latest(ctx context.Context,fetch func(context.Context,string)([]byte,error))(string,error){
+    data,err:=fetch(ctx,download.LatestURL);if err!=nil{return "",fmt.Errorf("release check failed: %w",err)}
+    var r release;if err:=json.Unmarshal(data,&r);err!=nil{return "",fmt.Errorf("invalid release metadata: %w",err)}
     if r.Prerelease||r.Draft{return "",errors.New("latest metadata is not an eligible stable release")};if _,err:=parse(r.Tag);err!=nil{return "",err};return strings.TrimPrefix(r.Tag,"v"),nil
 }
 func confirm(in io.Reader)bool{line,err:=bufio.NewReader(in).ReadString('\n');if err!=nil{return false};answer:=strings.ToLower(strings.TrimSpace(line));return answer=="y"||answer=="yes"}
@@ -51,10 +49,10 @@ func ownership(executable string)(target,error){
     if strings.Contains(resolved,"/Cellar/") {
         brew,err:=exec.LookPath("brew");if err!=nil{return target{},errors.New("Homebrew executable unavailable; use brew upgrade janus manually")}
         ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second);defer cancel()
-        output,err:=exec.CommandContext(ctx,brew,"list","--full-name","--formula").Output();if err!=nil{return target{},fmt.Errorf("cannot determine Homebrew ownership: %w",err)}
+        output,err:=brewCommand(ctx,brew,"list","--full-name","--formula").Output();if err!=nil{return target{},fmt.Errorf("cannot determine Homebrew ownership: %w",commandError(ctx,err))}
         for _,formula:=range strings.Fields(string(output)){
             if formula!="janus"&&!strings.HasSuffix(formula,"/janus"){continue}
-            cellar,err:=exec.CommandContext(ctx,brew,"--cellar",formula).Output();if err!=nil{continue}
+            cellar,err:=brewCommand(ctx,brew,"--cellar",formula).Output();if err!=nil{return target{},fmt.Errorf("cannot determine Homebrew ownership: %w",commandError(ctx,err))}
             base:=strings.TrimSpace(string(cellar))+string(os.PathSeparator)
             if strings.HasPrefix(resolved,base){return target{brew:brew,formula:formula},nil}
         }
@@ -73,32 +71,30 @@ func ownership(executable string)(target,error){
 }
 type dependencies struct {
     version string
-    client *http.Client
+    fetch func(context.Context,string)([]byte,error)
     executable func()(string,error)
     owner func(string)(target,error)
     interactive func()bool
     run func(*exec.Cmd)error
     output func(*exec.Cmd)([]byte,error)
     lookPath func(string)(string,error)
-    prepare func(context.Context,string)(string,func(),error)
+    prepare func(context.Context,string,io.Writer)(string,func(),error)
 }
 func Command()*cobra.Command{
-    return command(dependencies{version:metadata.Version,client:&http.Client{Timeout:15*time.Second},executable:os.Executable,owner:ownership,interactive:func()bool{return term.IsTerminal(int(os.Stdin.Fd()))},run:func(c *exec.Cmd)error{return c.Run()},output:func(c *exec.Cmd)([]byte,error){return c.Output()},lookPath:exec.LookPath,prepare:prepareRelease})
+    return command(dependencies{version:metadata.Version,fetch:download.Metadata,executable:os.Executable,owner:ownership,interactive:func()bool{return term.IsTerminal(int(os.Stdin.Fd()))},run:func(c *exec.Cmd)error{return c.Run()},output:func(c *exec.Cmd)([]byte,error){return c.Output()},lookPath:exec.LookPath,prepare:prepareRelease})
 }
 func command(d dependencies)*cobra.Command{
     var yes bool
-    cmd:=&cobra.Command{Use:"upgrade",Short:"Check stable releases and upgrade an owned installation.",Long:"Check GitHub's latest stable release over HTTPS. Updates require confirmation (or --yes). Homebrew installations stay with their owning Formula; standalone installs use the checksum-verified target release and update helpers, manuals and completions together. Manually installed PREFIX/bin/janus binaries can initialize installer metadata after confirmation. Source builds require a manual rebuild. No implicit downgrade; non-interactive input never approves an update.",Args:cobra.NoArgs,Example:"  janus upgrade\n  janus upgrade --yes"}
+    cmd:=&cobra.Command{Use:"upgrade",Short:"Check stable releases and upgrade an owned installation.",Long:"Check GitHub's latest stable release over HTTPS. Updates require confirmation (or --yes). Homebrew installations refresh only the owning tap when its Janus Formula is behind. Standalone installs use the checksum-verified target release and update helpers, manuals and completions together. Manually installed PREFIX/bin/janus binaries can initialize installer metadata after confirmation. Source builds require a manual rebuild. No implicit downgrade; non-interactive input never approves an update.",Args:cobra.NoArgs,Example:"  janus upgrade\n  janus upgrade --yes"}
     cmd.Flags().BoolVar(&yes,"yes",false,"Approve an available upgrade without an interactive prompt")
     cmd.RunE=func(cmd *cobra.Command,args []string)error{
-        next,err:=latest(cmd.Context(),d.client,"https://api.github.com/repos/leo1394/homebrew-janus/releases/latest");if err!=nil{return err}
+        next,err:=latest(cmd.Context(),d.fetch);if err!=nil{return err}
         ordering,err:=Compare(d.version,next);if err!=nil{return fmt.Errorf("development build requires an explicit rebuild/install: %w",err)}
         if ordering==0{fmt.Fprintf(cmd.OutOrStdout(),"Congrats! You're already on the latest version of janus (which is v%s)\n",next);return nil}
         if ordering>0{fmt.Fprintf(cmd.OutOrStdout(),"Installed janus v%s is newer than stable v%s; no downgrade performed.\n",d.version,next);return nil}
         executable,err:=d.executable();if err!=nil{return err};destination,err:=d.owner(executable);if err!=nil{return err}
         if destination.brew!=""{
-            update:=exec.CommandContext(cmd.Context(),destination.brew,"update");update.Stdout=cmd.OutOrStdout();update.Stderr=cmd.ErrOrStderr();if err:=d.run(update);err!=nil{return fmt.Errorf("Homebrew metadata refresh failed: %w",err)}
-            available,err:=brewVersion(cmd.Context(),destination,d.output);if err!=nil{return err}
-            n,err:=Compare(available,next);if err!=nil{return err};if n<0{return fmt.Errorf("v%s is not available through %s yet (Formula has v%s)",next,destination.formula,available)};if n>0{return errors.New("Formula target changed beyond the checked release; rerun upgrade")}
+            if err:=checkFormula(cmd.Context(),destination,next,d.output,cmd.OutOrStdout());err!=nil{return err}
         }
         fmt.Fprintf(cmd.OutOrStdout(),"v%s is out! You're currently on v%s.\n",next,d.version)
         if destination.brew!=""{fmt.Fprintf(cmd.OutOrStdout(),"Method: Homebrew (%s), target v%s\n",destination.formula,next)}else{fmt.Fprintf(cmd.OutOrStdout(),"Method: standalone (%s), target v%s\n",destination.prefix,next);if destination.adopt{fmt.Fprintln(cmd.OutOrStdout(),"Initialize standalone installation metadata at this prefix.")}}
@@ -108,33 +104,30 @@ func command(d dependencies)*cobra.Command{
             if !confirm(cmd.InOrStdin()){fmt.Fprintln(cmd.OutOrStdout(),"Upgrade cancelled.");return nil}
         }
         var update *exec.Cmd
+        installCtx:=cmd.Context()
         if destination.brew!=""{
-            available,err:=brewVersion(cmd.Context(),destination,d.output);if err!=nil{return err};if available!=next{return errors.New("Formula target changed; rerun upgrade for a new confirmation")}
-            update=exec.CommandContext(cmd.Context(),destination.brew,"upgrade",destination.formula)
-            update.Env=append(os.Environ(),"HOMEBREW_NO_AUTO_UPDATE=1")
+            available,err:=brewVersion(cmd.Context(),destination,d.output);if err!=nil{return err};if available!=next{return errors.New("Homebrew Formula target changed; rerun upgrade for a new confirmation")}
+            var cancel context.CancelFunc
+            installCtx,cancel=context.WithTimeout(installCtx,10*time.Minute);defer cancel()
+            update=brewCommand(installCtx,destination.brew,"upgrade","--formula",destination.formula)
         }else{
             if d.prepare!=nil{
-                payload,cleanup,err:=d.prepare(cmd.Context(),next);if err!=nil{return fmt.Errorf("prepare upgrade: %w; installation unchanged",err)};defer cleanup()
+                payload,cleanup,err:=d.prepare(cmd.Context(),next,cmd.ErrOrStderr());if err!=nil{return fmt.Errorf("prepare upgrade: %w; installation unchanged",err)};defer cleanup()
                 update=exec.CommandContext(cmd.Context(),"/bin/bash",filepath.Join(payload,"share","janus","install.sh"),"--local",payload,"--version",next,"--prefix",destination.prefix)
             }else{update=exec.CommandContext(cmd.Context(),"/bin/bash",destination.script,"--version",next,"--prefix",destination.prefix)}
         }
-        update.Stdout=cmd.OutOrStdout();update.Stderr=cmd.ErrOrStderr();if err:=d.run(update);err!=nil{return fmt.Errorf("upgrade failed: %w; inspect the installation before retrying",err)}
+        update.Stdout=cmd.OutOrStdout();update.Stderr=cmd.ErrOrStderr()
+        if err:=d.run(update);err!=nil{return fmt.Errorf("upgrade failed: %w; inspect the installation before retrying",commandError(installCtx,err))}
         verify:=executable
-        if destination.brew!=""{prefix,err:=d.output(exec.CommandContext(cmd.Context(),destination.brew,"--prefix",destination.formula));if err!=nil{return fmt.Errorf("resolve upgraded Formula: %w",err)};verify=filepath.Join(strings.TrimSpace(string(prefix)),"bin","janus")}
-        output,err:=d.output(exec.CommandContext(cmd.Context(),verify,"version"));if err!=nil{return fmt.Errorf("post-upgrade verification failed: %w",err)}
+        ctx,cancel:=context.WithTimeout(cmd.Context(),15*time.Second);defer cancel()
+        if destination.brew!=""{prefix,err:=d.output(brewCommand(ctx,destination.brew,"--prefix",destination.formula));if err!=nil{return fmt.Errorf("post-upgrade Formula lookup failed: %w",commandError(ctx,err))};verify=filepath.Join(strings.TrimSpace(string(prefix)),"bin","janus")}
+        output,err:=d.output(exec.CommandContext(ctx,verify,"version"));if err!=nil{return fmt.Errorf("post-upgrade verification failed: %w",commandError(ctx,err))}
         if err:=verifyVersionOutput(string(output),next);err!=nil{return err}
         if active,err:=d.lookPath("janus");err==nil{a,_:=filepath.EvalSymlinks(active);b,_:=filepath.EvalSymlinks(verify);if a!=b{return fmt.Errorf("v%s installed at %s, but PATH selects %s; update PATH before using the new version",next,verify,active)}}
         fmt.Fprintf(cmd.OutOrStdout(),"Successfully upgraded janus from v%s to v%s.\n",d.version,next);return nil
     }
     return cmd
 }
-func brewVersion(ctx context.Context,t target,outputCommand func(*exec.Cmd)([]byte,error))(string,error){
-    output,err:=outputCommand(exec.CommandContext(ctx,t.brew,"info","--json=v2",t.formula));if err!=nil{return "",fmt.Errorf("Homebrew version check: %w",err)}
-    var data struct{Formulae []struct{Versions struct{Stable string `json:"stable"`} `json:"versions"`} `json:"formulae"`}
-    if json.Unmarshal(output,&data)!=nil||len(data.Formulae)!=1{return "",errors.New("invalid Formula metadata")}
-    v:=data.Formulae[0].Versions.Stable;if _,err:=parse(v);err!=nil{return "",err};return v,nil
-}
-
 func verifyVersionOutput(output,next string)error{
     lines:=strings.Split(output,"\n")
     if len(lines)!=3||lines[2]!=""||lines[1]!=metadata.Repository{return errors.New("installed executable metadata does not match this repository")}

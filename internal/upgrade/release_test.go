@@ -7,6 +7,7 @@ import (
     "context"
     "crypto/sha256"
     "fmt"
+    "io"
     "os"
     "os/exec"
     "path/filepath"
@@ -62,7 +63,7 @@ func TestPostUpgradeMetadata(t *testing.T){
 func TestVerifiedPreparationOnlyAfterApproval(t *testing.T){
     for _,yes:=range []bool{false,true}{
         d:=testDependencies("1.0.0","1.2.0");prepared:=0;ran:=false
-        d.prepare=func(context.Context,string)(string,func(),error){prepared++;return "",nil,fmt.Errorf("checksum mismatch")}
+        d.prepare=func(context.Context,string,io.Writer)(string,func(),error){prepared++;return "",nil,fmt.Errorf("checksum mismatch")}
         d.run=func(*exec.Cmd)error{ran=true;return nil}
         cmd:=command(d);cmd.SetOut(&bytes.Buffer{});cmd.SetErr(&bytes.Buffer{});cmd.SetArgs([]string{});if yes{cmd.SetArgs([]string{"--yes"})}
         if err:=cmd.Execute();err==nil{t.Fatal("unexpected success")}
@@ -71,7 +72,7 @@ func TestVerifiedPreparationOnlyAfterApproval(t *testing.T){
 }
 func TestStandaloneUsesConfirmedPayloadAndCleansUp(t *testing.T){
     d:=testDependencies("1.0.0","1.2.0");cleaned:=false;ran:=false
-    d.prepare=func(_ context.Context,v string)(string,func(),error){if v!="1.2.0"{t.Fatal(v)};return "/fixture/stage",func(){cleaned=true},nil}
+    d.prepare=func(_ context.Context,v string,_ io.Writer)(string,func(),error){if v!="1.2.0"{t.Fatal(v)};return "/fixture/stage",func(){cleaned=true},nil}
     d.run=func(cmd *exec.Cmd)error{
         ran=true;want:="/bin/bash /fixture/stage/share/janus/install.sh --local /fixture/stage --version 1.2.0 --prefix /fixture"
         if strings.Join(cmd.Args," ")!=want{t.Fatal(cmd.Args)};return nil
@@ -79,4 +80,15 @@ func TestStandaloneUsesConfirmedPayloadAndCleansUp(t *testing.T){
     d.output=func(*exec.Cmd)([]byte,error){return []byte(metadata.DisplayName+" version 1.2.0 (2026-11-27)\n"+metadata.Repository+"\n"),nil}
     cmd:=command(d);cmd.SetOut(&bytes.Buffer{});cmd.SetArgs([]string{"--yes"})
     if err:=cmd.Execute();err!=nil||!ran||!cleaned{t.Fatal(err,ran,cleaned)}
+}
+
+// Opt-in check of the public manifest, archive and extracted payload, without installation.
+func TestPublishedStandaloneDownload(t *testing.T){
+    v:=os.Getenv("JANUS_TEST_STANDALONE_DOWNLOAD")
+    if v==""{t.Skip("requires a published version and GitHub access")}
+    t.Setenv("HOME",t.TempDir())
+    dir,cleanup,err:=prepareRelease(t.Context(),v,os.Stderr)
+    if err!=nil{t.Fatal(err)}
+    defer cleanup()
+    if _,err=os.Stat(filepath.Join(dir,"bin","janus"));err!=nil{t.Fatal(err)}
 }

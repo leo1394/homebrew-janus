@@ -11,11 +11,16 @@ import (
 func TestGroupedRootHelp(t *testing.T){
     s:=store.Store{Root:filepath.Join(t.TempDir(),"absent")}
     out,err:=execute(t,s,"--help");if err!=nil{t.Fatal(err)}
-    groups:=[][]string{{"connect","devices","disconnect","profile","remove","rename","rotate","spawn"},{"agent","bridge","skill"},{"browser","credential","session"},{"install","pair"},{"help","upgrade","version"}}
+    groups:=[][]string{{"connect","devices","disconnect","plugin","profile","remove","rename","rotate","spawn"},{"agent","bridge","skill"},{"browser","credential","session"},{"install","pair"},{"help","upgrade","version"}}
     previous:=-1
     for g,group:=range groups{for i,name:=range group{
         index:=strings.Index(out,"\n  "+name+" ");if index<=previous{t.Fatalf("missing/out of order %s: %s",name,out)}
         if g>0&&i==0&&!strings.Contains(out[previous:index+1],"\n\n"){t.Fatalf("missing group separator before %s",name)}
+        if i>0&&strings.Contains(out[previous:index+1],"\n\n"){t.Fatalf("unexpected group separator before %s",name)}
+        if name=="install"||name=="pair"{
+            line,_,_:=strings.Cut(out[index+1:],"\n")
+            if !strings.Contains(line,"Requires the Janus Mobile plugin."){t.Fatalf("missing plugin requirement: %s",line)}
+        }
         previous=index
     }}
 }

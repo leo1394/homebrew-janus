@@ -29,6 +29,9 @@ func TestActionableFailureCategories(t *testing.T){
         {"janus devices","MOBILE_PLUGIN_DOWNLOAD: asset at github.com: connection reset","GitHub release download","janus plugin install mobile"},
         {"janus plugin upgrade","MOBILE_PLUGIN_DOWNLOAD: release metadata at api.github.com: timeout","GitHub release download","janus plugin upgrade mobile"},
         {"janus upgrade","ambiguous installation ownership; reinstall explicitly","Installation ownership or version","original package manager"},
+        {"janus upgrade","Homebrew tap refresh failed for owner/tap: HTTPS fast-forward from origin failed: timed out","Homebrew tap refresh","HTTPS access"},
+        {"janus upgrade","Homebrew Formula target changed; rerun upgrade for a new confirmation","Homebrew Formula verification","stable release"},
+        {"janus upgrade","prepare upgrade: release archive download: connection closed early","GitHub release download","janus upgrade"},
         {"janus agent session import","HISTORY_SOURCE_DELETED","Import tombstone check","Do not remove the tombstone"},
         {"janus spawn mysql","database connection failed","Database connection setup","do not disable TLS"},
     }

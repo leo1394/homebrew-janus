@@ -8,47 +8,41 @@ import (
     "crypto/sha256"
     "fmt"
     "io"
-    "net/http"
     "os"
     "path/filepath"
     "runtime"
     "strings"
-    "time"
 
+    "github.com/leo1394/homebrew-janus/internal/download"
     "github.com/leo1394/homebrew-janus/internal/metadata"
 )
 
-func prepareRelease(ctx context.Context,next string)(string,func(),error){
+func prepareRelease(ctx context.Context,next string,stderr io.Writer)(string,func(),error){
     if _,err:=parse(next);err!=nil{return "",nil,err}
     if runtime.GOOS!="darwin"||(runtime.GOARCH!="arm64"&&runtime.GOARCH!="amd64"){return "",nil,fmt.Errorf("no precompiled release for %s/%s",runtime.GOOS,runtime.GOARCH)}
     arch:=runtime.GOARCH;if arch=="amd64"{arch="x86_64"}
     asset:="janus_"+next+"_darwin_"+arch+".tar.gz"
     base:=metadata.Repository+"/releases/download/v"+next+"/"
-    client:=&http.Client{Timeout:120*time.Second,CheckRedirect:func(req *http.Request,via []*http.Request)error{
-        if req.URL.Scheme!="https"||len(via)>=10{return fmt.Errorf("unsafe or excessive download redirects")};return nil
-    }}
-    checksums,err:=download(ctx,client,base+"SHA256SUMS",1<<20);if err!=nil{return "",nil,err}
-    archive,err:=download(ctx,client,base+asset,128<<20);if err!=nil{return "",nil,err}
-    if err:=verifyChecksum(archive,checksums,asset);err!=nil{return "",nil,err}
+    checksums,err:=download.Metadata(ctx,base+"SHA256SUMS");if err!=nil{return "",nil,fmt.Errorf("release checksum download: %w",err)}
+    digest,err:=checksum(checksums,asset);if err!=nil{return "",nil,err}
+    archive,err:=download.Archive(ctx,download.Asset{URL:base+asset,SHA256:digest,Limit:128<<20,Slot:"janus-"+arch,Label:"Janus "+next},stderr)
+    if err!=nil{return "",nil,fmt.Errorf("release archive download: %w",err)}
     directory,err:=os.MkdirTemp("","janus-upgrade-");if err!=nil{return "",nil,err}
     cleanup:=func(){_ = os.RemoveAll(directory)}
     if err:=unpackRelease(archive,directory);err!=nil{cleanup();return "",nil,err}
     return directory,cleanup,nil
 }
-func download(ctx context.Context,client *http.Client,url string,limit int64)([]byte,error){
-    request,err:=http.NewRequestWithContext(ctx,http.MethodGet,url,nil);if err!=nil{return nil,err}
-    if request.URL.Scheme!="https"{return nil,fmt.Errorf("release downloads require HTTPS")}
-    response,err:=client.Do(request);if err!=nil{return nil,err};defer response.Body.Close()
-    if response.StatusCode!=http.StatusOK{return nil,fmt.Errorf("release download failed: HTTP %d",response.StatusCode)}
-    data,err:=io.ReadAll(io.LimitReader(response.Body,limit+1));if err!=nil{return nil,err}
-    if int64(len(data))>limit{return nil,fmt.Errorf("release download exceeds size limit")};return data,nil
-}
-func verifyChecksum(data,manifest []byte,name string)error{
+func checksum(manifest []byte,name string)(string,error){
     expected:="";count:=0
     for _,line:=range strings.Split(string(manifest),"\n"){
         fields:=strings.Fields(line);if len(fields)==2&&strings.TrimPrefix(fields[1],"*")==name{expected=fields[0];count++}
     }
-    if count!=1||expected!=fmt.Sprintf("%x",sha256.Sum256(data)){return fmt.Errorf("missing, duplicate or mismatched SHA256 for %s",name)};return nil
+    if count!=1{return "",fmt.Errorf("missing or duplicate SHA256 for %s",name)}
+    return expected,nil
+}
+func verifyChecksum(data,manifest []byte,name string)error{
+    expected,err:=checksum(manifest,name);if err!=nil{return err}
+    if expected!=fmt.Sprintf("%x",sha256.Sum256(data)){return fmt.Errorf("missing, duplicate or mismatched SHA256 for %s",name)};return nil
 }
 func unpackRelease(archive []byte,directory string)error{
     required:=map[string]bool{"bin/janus":true,"libexec/janus-keychain":true,"share/janus/install.sh":true,"SHA256SUMS":true}

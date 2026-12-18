@@ -163,6 +163,12 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
         return set("The website could not be opened.","Browser launch","Check that the selected browser is installed and the saved login URL is correct.","janus credential --help")
     case strings.Contains(lower,"release check failed"):
         return set("The release check failed.","Release metadata retrieval","Check network access and the reported HTTP status. A missing published release is also possible; do not treat this as an installed-version failure.")
+    case path=="janus upgrade"&&(strings.Contains(lower,"release archive download")||strings.Contains(lower,"release checksum download")):
+        return set("Could not download or verify the Janus release.","GitHub release download","Check the reported transfer or checksum error. A retry can resume a partial archive.","janus upgrade")
+    case path=="janus upgrade"&&strings.HasPrefix(lower,"homebrew tap refresh failed"):
+        return set("Could not refresh the Janus tap.","Homebrew tap refresh","Check the tap's local changes, tracking branch and HTTPS access to its origin. Resolve the reported problem before retrying.","janus upgrade")
+    case path=="janus upgrade"&&strings.HasPrefix(lower,"homebrew formula"):
+        return set("Could not verify the Janus Formula.","Homebrew Formula verification","Check the installed tap and its Janus version. Retry when the Formula matches the stable release.","janus upgrade")
     case strings.HasPrefix(path,"janus upgrade")&&(strings.Contains(lower,"ownership")||strings.Contains(lower,"development build requires")):
         return set("Automatic upgrade could not proceed.","Installation ownership or version","Use the installation's original package manager, or rebuild a development checkout. Do not overwrite an installation whose owner is unknown.")
     case strings.HasPrefix(path,"janus upgrade")&&strings.Contains(lower,"path selects"):
