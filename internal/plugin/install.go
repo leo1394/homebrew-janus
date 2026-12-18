@@ -53,14 +53,19 @@ func storeRoot()(string,error){s,e:=store.Default();return s.Root,e}
 func supported()bool{return runtime.GOOS=="darwin"&&(runtime.GOARCH=="arm64"||runtime.GOARCH=="amd64")}
 
 func verifyPublisher(path string)error{
-    ctx,cancel:=context.WithTimeout(context.Background(),25*time.Second);defer cancel()
     self,err:=os.Executable();if err!=nil{return invalid}
+    return verifyMobileSignature(self,path)
+}
+
+func verifyMobileSignature(self,path string)error{
+    ctx,cancel:=context.WithTimeout(context.Background(),25*time.Second);defer cancel()
     data,err:=exec.CommandContext(ctx,"/usr/bin/codesign","-dv","--verbose=4",self).CombinedOutput()
     team:=regexp.MustCompile(`(?m)^TeamIdentifier=([A-Z0-9]{10})$`).FindSubmatch(data)
     if err!=nil||team==nil{return invalid}
-    requirement:=`anchor apple generic and certificate leaf[subject.OU] = "`+string(team[1])+`" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and identifier "com.janus.ai.confidential.cli.mobile"`
+    // An inline codesign requirement starts with "=". Verify the notarized
+    // Mach-O directly: app-bundle assessment rejects standalone CLI tools.
+    requirement:=`=anchor apple generic and certificate leaf[subject.OU] = "`+string(team[1])+`" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and identifier "com.janus.ai.confidential.cli.mobile" and notarized`
     if exec.CommandContext(ctx,"/usr/bin/codesign","--verify","--strict","-R",requirement,path).Run()!=nil{return invalid}
-    if exec.CommandContext(ctx,"/usr/sbin/spctl","--assess","--type","execute",path).Run()!=nil{return invalid}
     return nil
 }
 

@@ -65,8 +65,15 @@ func TestPackagedMobile(t *testing.T){
     m:=New(root)
     cmd:=&cobra.Command{};cmd.SetContext(context.Background())
     var out bytes.Buffer;cmd.SetOut(&out);cmd.SetErr(&out)
-    if e:=m.activate(cmd,a,data,false);!errors.Is(e,invalid){t.Fatal("accepted ad-hoc signature in production",e)}
-    m.verify=func(path string)error{return exec.Command("/usr/bin/codesign","--verify","--strict",path).Run()}
+    if core:=os.Getenv("JANUS_TEST_NOTARIZED_CORE");core!=""{
+        // A test binary has no Developer ID. Use the actual release Core as
+        // the team reference and exercise the complete production requirement.
+        m.verify=func(path string)error{return verifyMobileSignature(core,path)}
+        if e:=m.verify(core);!errors.Is(e,invalid){t.Fatal("accepted the Core as a mobile plugin")}
+    }else{
+        if e:=m.activate(cmd,a,data,false);!errors.Is(e,invalid){t.Fatal("accepted ad-hoc signature in production",e)}
+        m.verify=func(path string)error{return exec.Command("/usr/bin/codesign","--verify","--strict",path).Run()}
+    }
     if e:=m.activate(cmd,a,data,false);e!=nil{t.Fatal(e)}
     first,e:=m.read();if e!=nil||first.Current.Arch!=runtime.GOARCH{t.Fatal(e)}
     bad:=a;bad.Digest=strings.Repeat("a",64)
