@@ -20,9 +20,11 @@ def stage_mobile(source, dest, bundle, version, production=True):
         subprocess.run(["codesign", "--verify", "--strict", executable], check=True)
         if subprocess.check_output(["lipo", "-archs", executable], text=True).strip() != arch:
             raise ValueError("wrong plugin architecture")
+        if version.encode() + b"\0" not in executable.read_bytes():
+            raise ValueError("wrong mobile plugin version")
         if production:
             info = subprocess.check_output(["codesign", "-dv", "--verbose=4", executable], stderr=subprocess.STDOUT, text=True)
-            core = subprocess.check_output(["codesign", "-dv", "--verbose=4", dest / "payload/bin/janus"], stderr=subprocess.STDOUT, text=True)
+            core = subprocess.check_output(["codesign", "-dv", "--verbose=4", source / "build/bin/janus"], stderr=subprocess.STDOUT, text=True)
             team = re.search(r"^TeamIdentifier=([A-Z0-9]{10})$", core, re.M)
             if not team or team[0] not in info.splitlines() or "Timestamp=" not in info or "runtime" not in info or "Identifier=com.janus.ai.confidential.cli.mobile" not in info.splitlines():
                 raise ValueError("plugin release signature mismatch")

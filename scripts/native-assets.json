@@ -1,0 +1,20 @@
+{
+  "files": [
+    "janus-mobile_{version}_darwin_arm64.tar.gz",
+    "janus-mobile_{version}_darwin_x86_64.tar.gz",
+    "janus-approval_{version}_darwin_arm64",
+    "janus-approval_{version}_darwin_x86_64",
+    "janus-approval_{version}_linux_arm64",
+    "janus-approval_{version}_linux_x86_64",
+    "janus_{version}_linux_arm64.tar.gz",
+    "janus_{version}_linux_x86_64.tar.gz"
+  ],
+  "notarize": [
+    "janus-mobile-arm64",
+    "janus-mobile-x86_64",
+    "janus-approval_{version}_darwin_arm64",
+    "janus-approval_{version}_darwin_x86_64"
+  ],
+  "git_https": true,
+  "verify": true
+}

@@ -44,6 +44,17 @@ janus plugin remove remote-approval
 
 ## 构建与发布
 
+稳定版统一从上级 Homebrew 目录运行共享发布器。Core 和所有插件使用同一份 `VERSION.txt`。将示例中的 `janus-notary` 换成本机钥匙串里已有的公证配置名。在准备前可将本版说明写入 `release-notes/vX.Y.Z.md`，标题与标签始终为 `vX.Y.Z`。
+
+```sh
+./publish.sh --target homebrew-janus --dry-run
+PUBLISH_NOTARY_PROFILE="janus-notary" ./publish.sh --target homebrew-janus --prepare --bottle
+# 审核并提交源码和生成的 Formula 后再发布
+./publish.sh --target homebrew-janus --apply --bottle
+```
+
+`scripts/native-assets.json` 列出 8 个附加发行文件和 4 个待公证的 macOS 插件。共享发布器调用 `make package-native-assets` 打包，在 Apple 接受公证后调用 `make verify-native-assets` 验证移动插件和 Ubuntu 安装包。单个 Bottle 的版本包含 3 份 macOS Core 归档、2 份移动插件包、4 个审批插件、2 份 Ubuntu 包、1 个 Bottle 和 1 份 `SHA256SUMS`。变更产物时同步更新清单与打包目标，无需复制发布脚本。
+
 `make package-approval-assets` 构建 darwin、linux 的 arm64 和 x86_64 独立可执行文件。发布前对 Mac 资产完成公证，并将对应平台的 `janus-approval_VERSION_OS_ARCH` 随稳定版发布。没有发布时使用配套离线包的 `janus plugin install remote-approval --file /absolute/path/to/janus-approval`。常规 macOS Core 包不含审批插件。Ubuntu 的 janus_VERSION_linux_ARCH.tar.gz 提供主机端 CLI、Core 服务、配套插件和 systemd 单元。升级已拆分的服务时保留现有配置，install.sh 仅用于从旧单体服务迁移。
 
 新装 Mac 默认准备 Gateway 节点，按 `approval transport show` 提示用 sudo 设置 Relay origin，再用管理员手机扫码。私网主机需先配置本机证书、监听地址和受信手机网络。Ubuntu 首装须由管理员按 [Ubuntu 部署说明](README.md) 预置服务账号、单元和凭据。

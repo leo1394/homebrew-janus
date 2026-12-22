@@ -70,6 +70,16 @@ gateway-mac: package-approval
 package-approval-assets:
 	GO="$(GO)" bash scripts/package-approval-assets.sh "$(CODE_SIGN_IDENTITY)" "$(VERSION)" "$(RELEASE_DATE)"
 
+.PHONY: package-native-assets verify-native-assets
+package-native-assets: package-mobile package-approval-assets
+	mkdir -p build/native-assets/public build/native-assets/notarize
+	python3 scripts/stage-mobile.py build/native-assets/public build/native-assets/notarize "$(VERSION)"
+	python3 scripts/stage-approval.py build/native-assets/public build/native-assets/notarize "$(VERSION)"
+
+verify-native-assets:
+	JANUS_TEST_UBUNTU_RELEASE="$(NATIVE_STAGE)" $(GO) test -count=1 -run '^TestPublishedUbuntuBundles$$' ./internal/upgrade
+	JANUS_TEST_NOTARIZED_CORE="$(NATIVE_STAGE)/payload/bin/janus" JANUS_TEST_MOBILE_ARCHIVE="$(NATIVE_STAGE)/janus-mobile_$(VERSION)_darwin_$(shell uname -m).tar.gz" $(GO) test -count=1 -run '^TestPackagedMobile$$' ./internal/plugin
+
 package: build-universal package-mobile package-approval-assets
 	./scripts/package.sh $(VERSION)
 
