@@ -90,8 +90,8 @@ func(h *Hub)StartRelay(origin,node string,local bool)error{
 }
 
 func(s *relayState)enableGateway(g *Gate){
-    g.gateway=func(ctx context.Context,ref string,deadline time.Time){
-        if relay.PostNotice(ctx,s.origin,"notify",ref,s.gateway,deadline.Unix())!=nil&&ctx.Err()==nil{
+    g.gateway=func(ctx context.Context,ref string,deadline time.Time,preview string){
+        if relay.PostNotice(ctx,s.origin,"notify",ref,s.gateway,deadline.Unix(),preview)!=nil&&ctx.Err()==nil{
             log.Print("gateway notification not confirmed")
         }
     }
@@ -99,7 +99,7 @@ func(s *relayState)enableGateway(g *Gate){
 
 func(s *relayState)confirm(invite,phone,device string)bool{
     ref:=relay.Hash(relay.Hash(invite)+"|"+phone+"|"+device)
-    return relay.PostNotice(context.Background(),s.origin,"confirm",ref,s.gateway,time.Now().Unix()+30)==nil
+    return relay.PostNotice(context.Background(),s.origin,"confirm",ref,s.gateway,time.Now().Unix()+30,"")==nil
 }
 
 func(h *Hub)attachRelay(s *relayState){
@@ -148,6 +148,7 @@ type relayResult struct{
     Code int
     Body []byte
     Platform,Watch,Token string
+    PreviewKey string `json:",omitempty"`
 }
 
 // HPKE binds each direction to the configured origin, route and request.
@@ -181,11 +182,13 @@ func(h *Hub)exchange(route,id string,box []byte)[]byte{
         w.WriteHeader(204)
     }else{
         req:=httptest.NewRequest("POST",path,bytes.NewReader(q.Body))
-        req.Header.Set("X-Janus-Watch",q.Watch)
+        // Reuse the otherwise empty watch slot to keep older strict v2 decoders compatible.
+        if q.Operation!="watch"&&q.Watch=="preview-v1"{req.Header.Set("X-Janus-Preview","v1")}else{req.Header.Set("X-Janus-Watch",q.Watch)}
         req.Header.Set("X-Janus-Device",q.Device)
         h.serve(w,req,route)
     }
     reply:=relayResult{Code:w.Code,Body:w.Body.Bytes(),Platform:w.Header().Get("X-Janus-Platform"),Watch:w.Header().Get("X-Janus-Watch")}
+    reply.PreviewKey=w.Header().Get("X-Janus-Preview-Key")
     if q.Operation=="pair"&&w.Code==200{reply.Token=s.token}
     if reply.Body==nil{reply.Body=[]byte{}}
     raw,err:=json.Marshal(reply)

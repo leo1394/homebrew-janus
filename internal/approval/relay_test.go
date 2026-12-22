@@ -48,7 +48,9 @@ func TestRelayPairAndList(t *testing.T){
     send:=func(route,op string,body []byte)relayResult{
         t.Helper()
         key,_:=ecdh.P256().GenerateKey(rand.Reader)
-        encoded,_:=json.Marshal(relayQuery{Operation:op,Body:body,ReplyKey:key.PublicKey().Bytes(),Time:time.Now().Unix()})
+        q:=relayQuery{Operation:op,Body:body,ReplyKey:key.PublicKey().Bytes(),Time:time.Now().Unix()}
+        if op=="approval"{q.Watch="preview-v1"}
+        encoded,_:=json.Marshal(q)
         id:=relay.Token()
         ctx:=fields[1]+"|"+route+"|"+id
         box,err:=hpke.Seal(pk,hpke.HKDFSHA256(),hpke.AES256GCM(),[]byte("janus-request-v2|"+ctx),encoded)
@@ -75,7 +77,8 @@ func TestRelayPairAndList(t *testing.T){
     query:=proof{Action:"list",Time:time.Now().Unix(),Ref:relay.Hash("list")}
     query.Signature=sign("janus-approval-v1|"+original.pin+"|list|"+query.Ref+"|"+strconv.FormatInt(query.Time,10))
     list,_:=json.Marshal(query)
-    if send(relay.Hash(result.Token),"approval",list).Code!=204{t.Fatal("empty list")}
+    empty:=send(relay.Hash(result.Token),"approval",list)
+    if empty.Code!=204||len(empty.PreviewKey)!=44||result.PreviewKey!=""{t.Fatal("preview opt-in")}
     w=httptest.NewRecorder()
     h.ServeHTTP(w,httptest.NewRequest("POST","/v1/approval",bytes.NewReader(list)))
     if w.Code!=409{t.Fatal("private and relay did not share replay protection")}
@@ -96,7 +99,7 @@ func TestRelayPairAndList(t *testing.T){
     if probe.Code!=204||len(probe.Body)!=0||probe.Watch!=""||probe.Token!=""||probe.Platform!=""{t.Fatal("probe disclosed state")}
     ticket:=send(route,"approval",signed("list",relay.Hash("pending")))
     var env struct{State string;Ticket []byte}
-    if ticket.Code!=200||len(ticket.Watch)!=64||json.Unmarshal(ticket.Body,&env)!=nil||env.State!="pending"{t.Fatal("missing ticket")}
+    if ticket.PreviewKey!=empty.PreviewKey||ticket.Code!=200||len(ticket.Watch)!=64||json.Unmarshal(ticket.Body,&env)!=nil||env.State!="pending"{t.Fatal("missing ticket")}
     ref:=digest(env.Ticket)
     approve:=signed("approve",ref)
     if send(route,"approval",approve).Code!=204||<-done!=nil{t.Fatal("relay approval failed")}

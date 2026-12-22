@@ -56,7 +56,7 @@ func TestDualHasOneNotification(t *testing.T){
     g:=h.Gate()
     var count atomic.Int32
     delivered:=make(chan struct{},1)
-    g.push=&subscription{token:strings.Repeat("a",64),send:func(context.Context,string,time.Time){
+    g.push=&subscription{token:strings.Repeat("a",64),send:func(context.Context,string,time.Time,string){
         if count.Add(1)==1{close(delivered)}
     }}
     ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)

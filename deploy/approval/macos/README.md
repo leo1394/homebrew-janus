@@ -46,5 +46,5 @@ cd "$HOME/Library/Application Support/JanusApproval"
 ## 运行维护
 
 - `launchctl print "gui/$(id -u)/com.janus.ai.approval.dev.agent"` 查看状态。登录后自动启动，退出登录、睡眠或 Tailscale 离线时不可用。使用 `launchctl bootout "gui/$(id -u)/com.janus.ai.approval.dev.agent"` 停止当前登录会话的服务，重新启动使用上面的 bootstrap 命令。
-- 配置和状态位于用户目录下的 `Library/Application Support/JanusApproval`。私钥、订阅、配对文件和二维码均不得分享。更换手机需先停用服务和旧手机的私网访问，撤销旧的配对及通知登记，核对新手机 IP 后再重新绑定。
+- 配置和状态位于用户目录下的 `Library/Application Support/JanusApproval`。私钥、订阅、配对文件和二维码均不得分享。更换手机需先停用服务和旧手机的私网访问，撤销旧的配对及通知登记并清理对应的 `preview-<route>` 概要密钥，核对新手机 IP 后再重新绑定。
 - 使用 `openssl x509 -in "$dir/server.crt" -noout -enddate` 查看证书到期日。文件证书需在到期前续签。更换证书后重启服务并用原手机重扫，更新固定指纹及推送登记。

@@ -73,7 +73,7 @@ Use `sudo janus approval transport show` with the matching running approval serv
 
 ### Per-device approval on macOS
 
-Relay, Push Gateway and the standalone APNs service now live in the separate janus-relay project, with Docker Compose and systemd deployment options.
+Relay, Push Gateway and the standalone APNs service now live in the separate `janus-app-notifications` project, with Docker Compose and systemd deployment options.
 
 Phone approval defaults to private Tailscale access. With the self-hosted Janus Approval Relay pilot enabled, use `janus approval pair --transport relay --inline` for a one-time QR invitation. The iPhone can pair without Tailscale and retain its private connection option.
 

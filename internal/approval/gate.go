@@ -49,7 +49,9 @@ type Gate struct {
     seen map[string]int64
     next time.Time
     push *subscription
-    gateway func(context.Context,string,time.Time)
+    gateway func(context.Context,string,time.Time,string)
+    previewPath string
+    previewKey []byte
     route string
     platform string
 }
@@ -117,11 +119,11 @@ func(g *Gate) wait(ctx context.Context,cancel context.CancelFunc,raw []byte,dead
     if g.gateway!=nil{
         delivery,stop:=context.WithTimeout(ctx,8*time.Second)
         defer stop()
-        go g.gateway(delivery,digest(raw),deadline)
+        go g.gateway(delivery,digest(raw),deadline,g.sealPreview(raw))
     }else if g.push!=nil&&g.push.token!=""{
         delivery,stop:=context.WithTimeout(ctx,8*time.Second)
         defer stop()
-        go g.push.send(delivery,g.push.token,deadline)
+        go g.push.send(delivery,g.push.token,deadline,g.sealPreview(raw))
     }
     g.mu.Unlock()
     if ready!=nil{close(ready)}
@@ -207,13 +209,14 @@ func(g *Gate) ServeHTTP(w http.ResponseWriter,r *http.Request){
     defer g.mu.Unlock()
     p:=g.current
     if q.Action=="subscribe"{
-        g.subscribe(w,r.Header.Get("X-Janus-Device"),q)
+        g.subscribe(w,r,r.Header.Get("X-Janus-Device"),q)
         return
     }
     if q.Action=="list"{
         for k,end:=range g.seen{if end<now{delete(g.seen,k)}}
         if _,ok:=g.seen[q.Ref];ok||len(g.seen)>=128{w.WriteHeader(409);return}
         g.seen[q.Ref]=q.Time+30
+        g.offerPreview(w,r)
         if g.platform!=""{w.Header().Set("X-Janus-Platform",g.platform)}
         if p==nil||p.ctx.Err()!=nil{w.WriteHeader(204);return}
         if p.state=="pending"{w.Header().Set("X-Janus-Watch",p.watchID())}

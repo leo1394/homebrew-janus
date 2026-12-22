@@ -2,7 +2,6 @@
 package main
 
 import (
-    "bufio"
     "context"
     "crypto/tls"
     "encoding/base64"
@@ -17,10 +16,8 @@ import (
     "time"
 
     "github.com/leo1394/homebrew-janus/internal/approval"
+    "github.com/leo1394/homebrew-janus/internal/pushwire"
 )
-
-const macPayload=`{"aps":{"alert":{"title":"Janus 授权","body":"有新的访问申请，点按查看。"},"sound":"default"}}`
-var routePattern=regexp.MustCompile("^[0-9a-f]{32}$")
 
 type macPush struct{
     client *http.Client
@@ -44,14 +41,10 @@ func(p *macPush)authorize(now time.Time)bool{
     return true
 }
 
-func(p *macPush)send(ctx context.Context,token string,expires int64,route string)bool{
+func(p *macPush)send(ctx context.Context,token string,expires int64,route,preview string)bool{
     now:=time.Now()
-    body,collapse:=macPayload,"janus-pending"
-    if route!=""{
-        if !routePattern.MatchString(route){return false}
-        body=`{"janus_route":"`+route+`",`+macPayload[1:]
-        collapse="janus-"+route
-    }
+    body,collapse:=pushwire.Payload(route,preview)
+    if body==""{return false}
     if !approval.ValidToken(token)||expires<=now.Unix()||expires>now.Unix()+120||!p.authorize(now){return false}
     req,err:=http.NewRequestWithContext(ctx,"POST","https://"+p.host+"/3/device/"+token,strings.NewReader(body))
     if err!=nil{return false}
@@ -73,16 +66,12 @@ func(p *macPush)send(ctx context.Context,token string,expires int64,route string
 func(p *macPush)Serve(c net.Conn){
     defer c.Close()
     c.SetDeadline(time.Now().Add(7*time.Second))
-    line,err:=bufio.NewReader(io.LimitReader(c,600)).ReadString('\n')
-    if err!=nil{return}
-    ts,token,ok:=strings.Cut(strings.TrimSuffix(line,"\n")," ")
-    expires,err:=strconv.ParseInt(ts,10,64)
-    if !ok||err!=nil{return}
-    token,route,_:=strings.Cut(token," ")
+    expires,token,route,preview,ok:=pushwire.Read(c)
+    if !ok{return}
     ctx,cancel:=context.WithTimeout(context.Background(),6*time.Second)
     defer cancel()
     go func(){var b [1]byte;_,_=c.Read(b[:]);cancel()}()
-    if p.send(ctx,token,expires,route){log.Print("APNs accepted");_,_=c.Write([]byte{1})}
+    if p.send(ctx,token,expires,route,preview){log.Print("APNs accepted");_,_=c.Write([]byte{1})}
 }
 
 // The caller supplies one signing backend. Requests are serialized to reuse the provider token.

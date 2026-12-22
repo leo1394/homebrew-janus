@@ -44,7 +44,7 @@ func TestSignedPush(t *testing.T){
     g=setup("fixture")
     if call(token)!=409{t.Fatal("restart accepted replay")}
     sent:=make(chan bool,1)
-    g.push.send=func(ctx context.Context,v string,expires time.Time){
+    g.push.send=func(ctx context.Context,v string,expires time.Time,_ string){
         sent<-v==token&&time.Until(expires)>115*time.Second
         <-ctx.Done()
     }

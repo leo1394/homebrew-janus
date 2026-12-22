@@ -86,8 +86,11 @@ func(h *Hub)newGate(phone []byte)(*Gate,error){
     var release []byte
     if runtime.GOOS=="linux"{release,_=os.ReadFile("/etc/os-release")}
     g.platform=hostPlatform(runtime.GOOS,string(release))
-    if h.relay!=""{
+    if h.endpoint!=""{
         g.route=digest([]byte("janus-route-v1|"+h.endpoint+"|"+g.pin+"|"+g.keyID))[:32]
+        g.loadPreview(h.dir)
+    }
+    if h.relay!=""{
         if err=g.EnablePush(h.dir,h.relay);err!=nil{return nil,err}
     }
     return g,nil
@@ -229,6 +232,9 @@ func(h *Hub)serve(w http.ResponseWriter,r *http.Request,route string){
         if g.push!=nil{bound=g.push.save(q.Device,time.Now().Unix())==nil}
         g.mu.Unlock()
     }
+    h.gate.mu.Lock()
+    h.gate.offerPreview(w,r)
+    h.gate.mu.Unlock()
     close(p.done)
     w.Header().Set("X-Janus-Platform",h.gate.platform)
     w.Header().Set("Content-Type","application/json")

@@ -7,7 +7,7 @@
 | Janus Core | 命令、设备策略、系统配置权限和安装校验。macOS 签名助手执行本机验证、手机验签与门限裁决 |
 | Ubuntu janus-approval-core | 验证 Agent UID、目标库和只读范围，生成挑战，核验原手机签名，持有数据库凭据和连接 |
 | `remote-approval` | 配对二维码、手机通信、私网和中继、通知登记与转发、签名回传、撤销 |
-| janus-relay | 独立部署的 Relay、Push Gateway 和 APNs 服务 |
+| `janus-app-notifications` | 独立部署的 Relay、Push Gateway 和 APNs 服务 |
 
 插件管理协议为 1。手机的请求格式、Relay 协议和推送路由不变。Ubuntu 通过 `/run/janus-approval/dispatch.sock` 传递一次性公开申请和签名，连接断开会结束相应授权。原 Agent 继续通过 `janus session serve --remote-approval` 访问 Core。Mac 保留 local、remote、either、both 和 quorum，必须由手机批准的策略在手机服务不可用时无法通过。either 仍允许本机批准。
 

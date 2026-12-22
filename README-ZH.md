@@ -69,7 +69,7 @@ janus connect 'Build Server'
 
 ### 按设备管理连接授权（macOS）
 
-Relay、Push Gateway 和独立 APNs 服务由同级项目 janus-relay 提供，支持 Docker Compose 和 systemd 部署。
+Relay、Push Gateway 和独立 APNs 服务由同级项目 `janus-app-notifications` 提供，支持 Docker Compose 和 systemd 部署。
 
 手机审批默认通过 Tailscale 私网。启用自托管 Janus Approval Relay 验收版后，可用 `janus approval pair --transport relay --inline` 生成一次性二维码。iPhone 无需连接 Tailscale 即可扫码，原私网配对仍可使用。
 
