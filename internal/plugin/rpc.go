@@ -24,7 +24,7 @@ import (
 )
 
 var broken=errors.New("MOBILE_PLUGIN_IO: incomplete response; check operation state before retrying")
-var incompatible=errors.New("MOBILE_PLUGIN_INCOMPATIBLE: run janus plugin upgrade mobile")
+var incompatible=errors.New("MOBILE_PLUGIN_INCOMPATIBLE: run janus plugin upgrade mobile-devices")
 
 func environment()[]string{
     env:=[]string{}
@@ -98,7 +98,7 @@ func (m *Manager)Run(cmd *cobra.Command,c mobileapi.Call)([]janus.Device,error){
     if !slices.Contains(mobileapi.Methods,c.Method){return nil,incompatible}
     s,err:=storeRoot();if err!=nil||filepath.Clean(s)!=filepath.Clean(m.root){
         if _,e:=m.read();errors.Is(e,missing){return nil,missing}
-        return nil,errors.New("mobile plugin requires the current user's Janus store")
+        return nil,errors.New("mobile-devices plugin requires the current user's Janus store")
     }
     lease,v,err:=m.acquire()
     if errors.Is(err,missing)&&interactive(cmd,c){

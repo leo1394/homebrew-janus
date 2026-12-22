@@ -95,6 +95,11 @@ func rememberMobile(cmd *cobra.Command,r *mobile.Runtime,d mobile.Device){
     address:=r.WirelessAddress(ctx,d);if address==""{return};n:=r.Network(ctx)
     if e:=r.Remember(d,n,address);e!=nil{terminal.PrintWarningBlock(cmd.ErrOrStderr(),"wireless history could not be saved; connection is unaffected",nil,nil)}
 }
+func iosPairSuccess(d mobile.Device)string{
+    medium:="Unknown"
+    switch d.Preferred().Medium{case "wireless":medium="Wireless";case "usb":medium="USB"}
+    return fmt.Sprintf("✓ iOS device connected successfully.\n  Device: %s\n  Transport: %s",d.Name,medium)
+}
 func pair(cmd *cobra.Command,r *mobile.Runtime,c mobileapi.Call)error{
     address,pairAddress,platform:=c.Address,c.PairAddress,c.Platform
     if platform!=""&&platform!="android"&&platform!="ios"{return errors.New("--platform must be android or ios")}
@@ -107,7 +112,7 @@ func pair(cmd *cobra.Command,r *mobile.Runtime,c mobileapi.Call)error{
     filtered:=rows[:0];for _,d:=range rows{if platform==""||d.Platform==platform{filtered=append(filtered,d)}};rows=filtered
     var selected mobile.Device
     if !(q==""&&platform=="android"&&address!="")&&len(rows)>0{selected,e=chooseMobile(cmd,rows,q,"pair");if e!=nil{return e}}else if address==""{return errors.New("no wireless history on the current Wi-Fi; connect via USB first, or provide --address IP:PORT and --platform android")}
-    if selected.Platform=="ios"{if pairAddress!=""||address!=""{return errors.New("iOS pairing uses the registered CoreDevice identity, not an ADB address")};for _,h:=range history{if h.Platform=="ios"&&h.ID==selected.ID&&n.Key()!=""&&h.Network.Key()==n.Key(){ping,_:=r.Probe(ctx,h.Endpoint);fmt.Fprintf(cmd.ErrOrStderr(),"Historical iOS address ping=%t; verifying CoreDevice identity.\n",ping);break}};data,e:=r.CoreJSON(ctx,"device","info","details","--device",selected.ID);if e!=nil{return errors.New("iOS wireless connection could not be restored; unlock the device and enable network connection in Xcode, or connect via USB")};_ = data;fresh,_:=r.Discover(ctx);for _,d:=range fresh{if d.Key()==selected.Key()&&d.Preferred().State=="available"{rememberMobile(cmd,r,d);fmt.Fprintln(cmd.OutOrStdout(),"iOS device is available; interactive connections are not supported.");return nil}};return errors.New("iOS device availability not confirmed; check Xcode device trust")}
+    if selected.Platform=="ios"{if pairAddress!=""||address!=""{return errors.New("iOS pairing uses the registered CoreDevice identity, not an ADB address")};for _,h:=range history{if h.Platform=="ios"&&h.ID==selected.ID&&n.Key()!=""&&h.Network.Key()==n.Key(){ping,_:=r.Probe(ctx,h.Endpoint);fmt.Fprintf(cmd.ErrOrStderr(),"Historical iOS address ping=%t; verifying CoreDevice identity.\n",ping);break}};data,e:=r.CoreJSON(ctx,"device","info","details","--device",selected.ID);if e!=nil{return errors.New("iOS wireless connection could not be restored; unlock the device and enable network connection in Xcode, or connect via USB")};_ = data;fresh,_:=r.Discover(ctx);for _,d:=range fresh{if d.Key()==selected.Key()&&d.Preferred().State=="available"{rememberMobile(cmd,r,d);fmt.Fprintln(cmd.OutOrStdout(),iosPairSuccess(d));return nil}};return errors.New("iOS device availability not confirmed; check Xcode device trust")}
     if selected.Platform==""&&(platform!="android"||address==""||q!=""){return errors.New("new wireless pairing requires --platform android --address IP:PORT without an unverified device ID")}
     tool,e:=r.Tool("adb");if e!=nil{return e}
     if pairAddress!=""{fmt.Fprintln(cmd.ErrOrStderr(),"Complete Android pairing using the device's pairing code. The connection port may differ.");if e=mobileProcess(ctx,cmd,tool,"pair",pairAddress);e!=nil{return errors.New("Android pairing did not complete; check the pairing port and device prompt")}}

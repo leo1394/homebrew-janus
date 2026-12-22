@@ -19,7 +19,7 @@ func TestGroupedRootHelp(t *testing.T){
         if i>0&&strings.Contains(out[previous:index+1],"\n\n"){t.Fatalf("unexpected group separator before %s",name)}
         if name=="install"||name=="pair"{
             line,_,_:=strings.Cut(out[index+1:],"\n")
-            if !strings.Contains(line,"Requires the Janus Mobile plugin."){t.Fatalf("missing plugin requirement: %s",line)}
+            if !strings.Contains(line,"Requires the mobile-devices plugin."){t.Fatalf("missing plugin requirement: %s",line)}
         }
         previous=index
     }}

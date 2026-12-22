@@ -1,0 +1,31 @@
+[Unit]
+Description=Janus phone-approved read-only MySQL sessions
+Requires=janus-approval.socket
+After=janus-approval.socket janus-approval.service network-online.target
+Wants=network-online.target janus-approval.service
+
+[Service]
+User=janus-approval-core
+Group=janus-approval-core
+SupplementaryGroups=janus-approval
+ExecStart=/usr/local/libexec/janus-approval-core
+StateDirectory=janus-approval-core
+StateDirectoryMode=0700
+LoadCredentialEncrypted=mysql:/etc/credstore.encrypted/janus-mysql.cred
+LoadCredential=trusted-phone:/etc/janus-approval/trusted-phone
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

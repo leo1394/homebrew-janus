@@ -1,0 +1,11 @@
+{
+  "UID": 1001,
+  "Host": "test-builder",
+  "Listen": "100.80.0.10:8443",
+  "Phone": "",
+  "User": "report_reader",
+  "Server": "db.example.com",
+  "Database": "reports",
+  "Port": 3306,
+  "Revision": "1"
+}

@@ -89,7 +89,7 @@ func runDatabaseCredential() -> Never {
         let data = FileHandle.standardInput.readData(ofLength: 8193)
         guard data.count <= 8192,
               let request = try JSONSerialization.jsonObject(with: data) as? [String: String],
-              Set(request.keys).isSubset(of: ["accountId", "host", "user", "port", "operation", "namespace", "tlsMode", "provider", "environment", "iamNamespace", "legacyIAMDelete", "websiteOrigin", "browser", "candidateAccountId", "sqlDatabase", "sqlTask", "sqlIdleMinutes", "sqlAccess", "fingerprint", "previousFingerprint", "deviceName", "targetDatabase"]),
+              Set(request.keys).isSubset(of: ["accountId", "host", "user", "port", "operation", "namespace", "tlsMode", "provider", "environment", "iamNamespace", "legacyIAMDelete", "websiteOrigin", "browser", "candidateAccountId", "sqlDatabase", "sqlTask", "sqlIdleMinutes", "sqlAccess", "fingerprint", "previousFingerprint", "deviceName", "deviceID", "targetDatabase"]),
               let account = request["accountId"], account.range(of: "^account:[a-f0-9]{32}$", options: .regularExpression) != nil,
               let host = request["host"], host.range(of: "^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$", options: .regularExpression) != nil,
               let user = request["user"], !user.isEmpty, user.utf8.count <= 254, user.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }),
@@ -186,7 +186,15 @@ func runDatabaseCredential() -> Never {
             let reason = isPostgres ? postgresApprovalReason(binding + databaseSuffix, deviceName) : provider == "mysql"
                 ? mysqlApprovalReason(binding, deviceName, database: sqlDatabase, access: sqlAccess, idle: sqlIdle)
                 : localized("Connect to \(kind) as \(binding)", "以 \(binding) 连接 \(kind)") + transportNotice + websiteNotice + websiteTransportNotice
-            secret = try authorizedSecret(authorize: { authorize(reason, parent: parent) }, read: {
+            secret = try authorizedSecret(authorize: {
+                if (provider == "mysql" || isPostgres), sqlDatabase.isEmpty, sqlAccess.isEmpty,
+                   let name = deviceName, let id = request["deviceID"] {
+                    let transport = tlsMode == "disabled" ? "TLS 已关闭" : "TLS " + tlsMode
+                    return DualApproval.authorizeConnection(reason + transportNotice, binding, parent, id: id, name: name,
+                                                            kind: provider, namespace: namespace, database: targetDatabase, transport: transport)
+                }
+                return authorize(reason, parent: parent)
+            }, read: {
                 phase = "caller_validation"
                 _ = try checkedMigrationParent(parent, team, expectedIdentifier: "com.janus.ai.confidential.cli")
                 phase = "item_read"

@@ -28,6 +28,7 @@ type Runtime struct {
     Helper string
     CredentialNamespace string
     AgentControlSocket string
+    SeparateApprovals bool
     In io.Reader
     Out, Err io.Writer
     // Run is an injectable process seam. Production always uses /usr/bin/ssh.
@@ -36,7 +37,7 @@ type Runtime struct {
 
 func (r *Runtime) legacyPath(p janus.Profile) string {
     identity:=p.ID
-    if p.IsAgent(){
+    if p.IsAgent()&&!r.SeparateApprovals{
         identity="agent-ssh:"+store.Target(p)+"\x00"+p.CredentialSlot
         if rows,err:=r.Store.List();err==nil{for _,row:=range rows{
             if row.DevicePlatform()=="terminal"&&row.DeviceType()=="ssh"&&store.Target(row)==store.Target(p)&&row.CredentialSlot==p.CredentialSlot{identity=row.ID;break}
@@ -159,7 +160,7 @@ func (r *Runtime) startMaster(ctx context.Context,p janus.Profile,options []stri
         selected,err:=r.Store.Get(selectedID);if err!=nil{return err}
         if selected.IsNetworkDatabase()||store.Target(selected)!=store.Target(p)||selected.CredentialSlot!=p.CredentialSlot{return errors.New("device transport changed; select the device again")}
         kind:="ssh";if selected.IsAgent(){kind="agent"}
-        env=append(env,"JANUS_SSH_DEVICE_NAME="+selected.Name,"JANUS_SSH_DEVICE_KIND="+kind)
+        env=append(env,"JANUS_SSH_DEVICE_ID="+selected.ID,"JANUS_SSH_DEVICE_NAME="+selected.Name,"JANUS_SSH_DEVICE_KIND="+kind)
     }
     masterBase := r.base(p)
     if options != nil { masterBase = []string{"-S",r.path(p),"-p",strconv.Itoa(p.Port),"-l",p.User,"-o","HostName="+p.Host}; masterBase = append(masterBase,options...) }

@@ -11,6 +11,8 @@ import (
     "path/filepath"
     "strings"
     "testing"
+
+    "github.com/leo1394/homebrew-janus/internal/metadata"
 )
 
 const origin="https://github.com/leo1394/homebrew-janus/releases/download/v1.2.3/archive.tar.gz"
@@ -127,4 +129,12 @@ func TestCurlBoundary(t *testing.T){
     data,err:=io.ReadAll(res.body);if err!=nil||string(data)!="def"{t.Fatal(err)}
     if _,err=readHeaders(strings.NewReader(strings.Repeat("x",65537)));err==nil{t.Fatal("oversized headers accepted")}
     if terminal(io.Discard)!=nil{t.Fatal("non-terminal progress")}
+}
+
+func TestMatchingCoreRelease(t *testing.T){
+    old:=metadata.Version
+    defer func(){metadata.Version=old}()
+    metadata.Version="0.5.0"
+    if PluginURL()!=releaseAPI+"tags/v0.5.0"||!validURL(PluginURL(),false)||!MatchingPlugin("v0.5.0","0.5.0"){t.Fatal("missing exact release")}
+    if validURL(releaseAPI+"tags/v0.6.0",false)||MatchingPlugin("v0.6.0","0.6.0")||MatchingPlugin("v0.5.0","0.1.0"){t.Fatal("cross-version release accepted")}
 }

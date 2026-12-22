@@ -9,6 +9,7 @@ import (
     "io"
     "net/url"
     "os/exec"
+    "regexp"
     "strconv"
     "strings"
     "time"
@@ -16,7 +17,20 @@ import (
     "github.com/leo1394/homebrew-janus/internal/metadata"
 )
 
-const LatestURL="https://api.github.com/repos/leo1394/homebrew-janus/releases/latest"
+const releaseAPI="https://api.github.com/repos/leo1394/homebrew-janus/releases/"
+const LatestURL=releaseAPI+"latest"
+
+var releaseVersion=regexp.MustCompile("^[0-9]+[.][0-9]+[.][0-9]+$")
+
+// Released CLIs resolve plugins from their own tag, even after a newer Core ships.
+func PluginURL()string{
+    if !releaseVersion.MatchString(metadata.Version){return LatestURL}
+    return releaseAPI+"tags/v"+metadata.Version
+}
+
+func MatchingPlugin(tag,version string)bool{
+    return tag=="v"+version&&releaseVersion.MatchString(version)&&(PluginURL()==LatestURL||version==metadata.Version)
+}
 
 type failure struct{reason string;retry bool}
 func(e failure)Error()string{return e.reason}
@@ -49,7 +63,7 @@ func validURL(address string,redirect bool)bool{
     u,err:=url.Parse(address)
     if err!=nil||u.Scheme!="https"||u.User!=nil||u.Port()!=""||u.Fragment!=""{return false}
     if redirect{return strings.HasSuffix(u.Hostname(),".githubusercontent.com")}
-    return address==LatestURL||strings.HasPrefix(address,metadata.Repository+"/releases/download/")
+    return address==LatestURL||address==PluginURL()||strings.HasPrefix(address,metadata.Repository+"/releases/download/")
 }
 
 func curlCommand(ctx context.Context,r request)*exec.Cmd{

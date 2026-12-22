@@ -28,7 +28,7 @@ func savedDevices(s store.Store)([]janus.Profile,error){
 
 func pairCommand(r mobileapi.Runner)*cobra.Command{
     var address,pairAddress,platform string
-    cmd:=&cobra.Command{Use:"pair [ID|NAME]",Short:"Discover or restore a mobile device's wireless connection. Requires the Janus Mobile plugin.",Args:cobra.MaximumNArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
+    cmd:=&cobra.Command{Use:"pair [ID|NAME]",Short:"Discover or restore a mobile device's wireless connection. Requires the mobile-devices plugin.",Args:cobra.MaximumNArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
         call:=mobileapi.Call{Method:"device.pair",Address:address,PairAddress:pairAddress,Platform:platform}
         if len(args)>0{call.ID=args[0]}
         return mobileapi.Do(cmd,r,call)
@@ -40,7 +40,7 @@ func pairCommand(r mobileapi.Runner)*cobra.Command{
 }
 func installCommand(r mobileapi.Runner)*cobra.Command{
     var target,device string
-    cmd:=&cobra.Command{Use:"install",Short:"Install an app on a mobile device using Ferrie. Requires the Janus Mobile plugin.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{
+    cmd:=&cobra.Command{Use:"install",Short:"Install an app on a mobile device using Ferrie. Requires the mobile-devices plugin.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{
         return mobileapi.Do(cmd,r,mobileapi.Call{Method:"device.install",Target:target,ID:device})
     }}
     cmd.Flags().StringVar(&target,"target","","App package file or HTTP(S) download URL")

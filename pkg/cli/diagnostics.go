@@ -61,13 +61,21 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
     help:=path+" --help"
     d:=failureDiagnostic{title:"Command failed: "+path+".",details:[]string{text}}
     set:=func(title,stage string,actions ...string)failureDiagnostic{d.title=title;d.stage=stage;d.actions=actions;return d}
+    if errors.Is(err,errApprovalAddress)||errors.Is(err,errApprovalService){
+        return set("Approval policy unchanged.","Remote approval notification address",
+            "Check the running service with janus approval transport show.",
+            "Configure one of the following with your certificate hostname and port or registered relay origin:",
+            "sudo janus approval transport set private --private-endpoint https://host.example:28443",
+            "sudo janus approval transport set relay --relay-origin https://relay.example",
+            "After an address change, pair the phone again before enabling remote approval.")
+    }
     if strings.Contains(text,"MOBILE_PLUGIN_DOWNLOAD:"){
-        action:="janus plugin install mobile"
-        if path=="janus plugin upgrade"{action="janus plugin upgrade mobile"}
-        return set("Janus Mobile download failed.","GitHub release download","Check the reported host and network or proxy settings, then retry:",action)
+        action:="janus plugin install mobile-devices"
+        if path=="janus plugin upgrade"{action="janus plugin upgrade mobile-devices"}
+        return set("Janus Mobile Devices download failed.","GitHub release download","Check the reported host and network or proxy settings, then retry:",action)
     }
     if strings.HasPrefix(text,"MOBILE_PLUGIN_"){
-        return set("Mobile command unavailable.","Janus Mobile","janus plugin info mobile")
+        return set("Mobile command unavailable.","Janus Mobile Devices","janus plugin info mobile-devices")
     }
     if path=="janus spawn sqlite"||path=="janus connect"||path=="janus profile"{
         switch strings.SplitN(text," ",2)[0]{

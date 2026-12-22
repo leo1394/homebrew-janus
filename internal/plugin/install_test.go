@@ -105,10 +105,10 @@ func TestPackagedMobile(t *testing.T){
 func TestReleaseSelectionAndPrompt(t *testing.T){
     arch:=map[string]string{"arm64":"arm64","amd64":"x86_64"}[runtime.GOARCH]
     entry:=fmt.Sprintf(`{"name":"janus-mobile_1.0.0_darwin_%s.tar.gz","size":100,"digest":"sha256:%s"}`,arch,strings.Repeat("a",64))
-    release:=func(items string)[]byte{return []byte(`{"tag_name":"v0.4.1","assets":[`+items+`]}`)}
+    release:=func(items string)[]byte{return []byte(`{"tag_name":"v1.0.0","assets":[`+items+`]}`)}
     a,e:=parseRelease(release(entry))
-    if e!=nil||a.Version!="1.0.0"||!strings.HasSuffix(a.URL,"/v0.4.1/janus-mobile_1.0.0_darwin_"+arch+".tar.gz"){t.Fatal(a,e)}
-    for _,items:=range []string{entry+","+entry,strings.Replace(entry,"sha256:","",1),strings.Replace(entry,"darwin","linux",1),strings.Replace(entry,"1.0.0","../",1)}{
+    if e!=nil||a.Version!="1.0.0"||!strings.HasSuffix(a.URL,"/v1.0.0/janus-mobile_1.0.0_darwin_"+arch+".tar.gz"){t.Fatal(a,e)}
+    for _,items:=range []string{strings.Replace(entry,"1.0.0","1.0.1",1),entry+","+entry,strings.Replace(entry,"sha256:","",1),strings.Replace(entry,"darwin","linux",1),strings.Replace(entry,"1.0.0","../",1)}{
         if _,e=parseRelease(release(items));e==nil{t.Fatal("unsafe release accepted")}
     }
     m:=New(filepath.Join(t.TempDir(),"base"))

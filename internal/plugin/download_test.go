@@ -18,5 +18,5 @@ func TestPublishedMobileDownload(t *testing.T){
     t.Setenv("HOME",t.TempDir())
     data,err:=download.Archive(t.Context(),a.archive(),os.Stderr);if err!=nil{t.Fatal(err)}
     if fmt.Sprintf("%x",sha256.Sum256(data))!=a.Digest{t.Fatal("unexpected plugin SHA-256")}
-    t.Logf("verified Janus Mobile %s (%d bytes)",a.Version,len(data))
+    t.Logf("verified Janus Mobile Devices %s (%d bytes)",a.Version,len(data))
 }

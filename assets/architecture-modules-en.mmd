@@ -22,7 +22,7 @@ flowchart LR
         end
         subgraph OPTIONAL["Optional Plugins · On demand"]
             direction TB
-            subgraph MOBILE["Mobile Plugin · janus-mobile"]
+            subgraph MOBILE["Mobile Devices · mobile-devices"]
                 direction TB
                 subgraph FEATURES[" "]
                     direction LR
@@ -34,10 +34,10 @@ flowchart LR
                 Worker["SQLite Worker<br/>Shared"]
                 SQLite --> Worker
             end
-            Future["Future Plugins"]
+            Remote["Remote Approval · remote-approval"]
         end
         Plugin --> OPTIONAL
-        InstallExample["Install Janus Mobile · janus plugin install mobile"]
+        InstallExample["janus plugin install mobile-devices<br/>janus plugin install remote-approval"]
         BUILTIN ~~~ InstallExample
     end
     style CLI fill:#ffffff,stroke:#94accd
@@ -46,7 +46,7 @@ flowchart LR
     style BUILTIN fill:#e2f5ef,stroke:#57ae91
     style OPTIONAL fill:#fff2d9,stroke:#dfa94b
     style MOBILE fill:#f0eaff,stroke:#a18bd7
-    style Future fill:#ffe6ae,stroke:#cf942a,stroke-dasharray:5 4
+    style Remote fill:#ffe6ae,stroke:#cf942a
     style Device fill:#d4e6ff,stroke:#a5c8f6
     style Profile fill:#cdf0f9,stroke:#99d6e8
     style Session fill:#e0e1ff,stroke:#b6bcf5

@@ -12,5 +12,5 @@ for ARCH in $ARCHS; do
     COPYFILE_DISABLE=1 tar -czf "dist/$ASSET" -C build bin/janus libexec/janus-keychain libexec/janus-keychain-migrate share/janus/install.sh SHA256SUMS
     (cd dist && shasum -a 256 "$ASSET" > "$ASSET.sha256")
 done
-(cd dist && shasum -a 256 janus_"${VERSION}"_darwin_*.tar.gz janus-mobile_"${MOBILE_VERSION:-$VERSION}"_darwin_{arm64,x86_64}.tar.gz > SHA256SUMS)
+(cd dist && shasum -a 256 janus_"${VERSION}"_darwin_*.tar.gz janus_"$VERSION"_linux_{arm64,x86_64}.tar.gz janus-mobile_"$VERSION"_darwin_{arm64,x86_64}.tar.gz janus-approval_"$VERSION"_{darwin,linux}_{arm64,x86_64} > SHA256SUMS)
 echo "Created precompiled archives for $ARCHS and dist/SHA256SUMS for version $VERSION."

@@ -1,0 +1,15 @@
+//go:build (!linux && !darwin) || janus_no_plugins
+
+package approvalplugin
+
+import (
+    "context"
+    "errors"
+    "io"
+
+    "github.com/spf13/cobra"
+)
+
+func Ready()error{return errors.New("APPROVAL_PLUGIN_UNSUPPORTED: service plugins are disabled on this host")}
+func Render(context.Context,io.Writer,[]byte,bool)error{return Ready()}
+func Manage(_ *cobra.Command,_ string,_ func()error)error{return Ready()}

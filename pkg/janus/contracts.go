@@ -12,6 +12,7 @@ type Device struct {
     Name string `json:"name"`
     Platform string `json:"platform"`
     Type string `json:"type"`
+    Approval string `json:"approval,omitempty"`
     Connected *bool `json:"connected"`
     Ready *bool `json:"ready"`
 }

@@ -1,6 +1,6 @@
 //go:build darwin && !janus_no_plugins
 
-// Package plugin installs and runs the official mobile extension only.
+// The command plugin implementation for Janus Mobile Devices.
 package plugin
 
 import (
@@ -29,9 +29,9 @@ import (
 )
 
 const maxArchive=32<<20
-var missing=errors.New("MOBILE_PLUGIN_REQUIRED: run janus plugin install mobile")
+var missing=errors.New("MOBILE_PLUGIN_REQUIRED: run janus plugin install mobile-devices")
 var unsupported=errors.New("MOBILE_PLUGIN_UNSUPPORTED: requires macOS arm64 or x86_64")
-var invalid=errors.New("MOBILE_PLUGIN_INVALID: verification failed; reinstall with janus plugin install mobile")
+var invalid=errors.New("MOBILE_PLUGIN_INVALID: verification failed; reinstall with janus plugin install mobile-devices")
 var stable=regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 var directory=regexp.MustCompile(`^release-[0-9]+$`)
 
@@ -179,7 +179,7 @@ func (m *Manager)activate(cmd *cobra.Command,a asset,data []byte,upgrading bool)
     if e!=nil&&!errors.Is(e,missing)&&!errors.Is(e,invalid){return e}
     if old.Current.Version!=""{
         order,err:=upgrade.Compare(a.Version,old.Current.Version);if err!=nil{return invalid}
-        if order<0{return errors.New("refusing mobile plugin downgrade")}
+        if order<0{return errors.New("refusing mobile-devices plugin downgrade")}
     }
     path,e:=os.MkdirTemp(m.dir,"release-");if e!=nil{return e}
     active:=false

@@ -50,20 +50,46 @@ janus rename builder@example.com 'Build Server'
 janus connect 'Build Server'
 ```
 
-The table contains `ID NAME PLATFORM TYPE CONNECTED READY`. SSH rows have
+The table contains `ID NAME PLATFORM TYPE APPROVAL CONNECTED READY`. SSH rows have
 `PLATFORM=terminal` and `TYPE=ssh`. The word `terminal` is a platform label.
 
 For network devices, `CONNECTED` reports whether a local connection can be reused. `READY` independently checks for a MySQL greeting, a PostgreSQL SSLRequest response or an SSH identification string for SSH and A2X. Probes never read credentials, log in, run SQL or check individual agent instances.
 
 Each listing checks each protocol, host and port combination once, with up to eight concurrent probes. A valid response within one second gives `✔︎`. A failed or timed-out probe gives `✘`. Probes cut short by the overall 1.5-second network budget show `-`. JSON uses `true`, `false` and `null` respectively.
 
+### Plugin versions
+
+Starting with 0.5.0, Core, `mobile-devices` and `remote-approval` share the release version. After updating Core, run `janus plugin upgrade mobile-devices` and `janus plugin upgrade remote-approval` for plugins you already use. On Ubuntu, use `sudo janus plugin upgrade remote-approval`. Use `janus plugin list` to verify installed versions. Core upgrades leave existing plugins in place.
+
+### Remote approval on macOS and Ubuntu
+
+Use `janus plugin list` or `janus plugin info remote-approval` to check the service. Local approval is built into Janus Core. The optional `remote-approval` plugin handles phone pairing, notifications and remote decisions. Core retains policy enforcement, signature verification and connection ownership. See [installation, offline bundles and migration](deploy/approval/PLUGIN.md).
+
+### Approval host transport on Ubuntu and macOS
+
+Use `sudo janus approval transport show` with the matching running approval service. Set `private`, `relay` or `dual` with `sudo janus approval transport set dual`. Changes require an idle service and automatically restart it. Use `--private-address`, `--private-bind`, `--private-port` or `--private-endpoint https://host:port` to update the private listener. Changing the private address, port or relay origin suspends phone approval until the original phone scans a new invitation. Mode-only changes preserve pairing. See the host policy setup for relay registration, protected configuration and the macOS pilot binary path.
+
+### Per-device approval on macOS
+
+Relay, Push Gateway and the standalone APNs service now live in the separate janus-relay project, with Docker Compose and systemd deployment options.
+
+Phone approval defaults to private Tailscale access. With the self-hosted Janus Approval Relay pilot enabled, use `janus approval pair --transport relay --inline` for a one-time QR invitation. The iPhone can pair without Tailscale and retain its private connection option.
+
+Use matching signed builds of the CLI and helper. Older installations do not enforce these policies. Run `janus approval show ID_OR_NAME [--json]` to inspect a policy. Disconnect a reusable connection before changing it. Run `janus approval set` for interactive selection or `janus approval set ID_OR_NAME --mode either` for an explicit change. Every change requires local owner authentication.
+
+Saved MySQL, PostgreSQL, SSH and A2X connections default to `local`. Choose `remote` for phone only, `either` for the first valid decision, or `both` to require the Mac and phone on the same request. Write access, credential changes, host trust and Agent MFA retain their separate checks. Mobile plugin devices are outside this policy.
+
+Before switching to a phone approval mode, run `janus approval transport show`. At least one enabled channel must have a notification address. Use `sudo janus approval transport set private --private-endpoint https://host.example:28443` with your certificate hostname and port, or `sudo janus approval transport set relay --relay-origin https://relay.example` with your registered relay origin. Pair the original phone again after changing addresses. An unavailable service or missing address leaves the policy unchanged. Switching back to `local` works offline.
+
+With the Mac approval service running, pair the primary phone using `janus approval pair --inline`. For additional phones use `janus approval pair --phone-ip TAILSCALE_IPV4 --inline`. Review `janus approval approvers` before setting `janus approval set ID_OR_NAME --mode quorum --threshold 2`. Choose a subset with `--approvers FINGERPRINT_1,FINGERPRINT_2`. Single-phone modes default to the primary. Quorum snapshots all paired keys by default, requires 2–16 distinct phone signatures and excludes the Mac. An administrator must verify separate ownership of each phone. A signed refusal before the threshold ends the request. Phone requests expire after 120 seconds. Pairing another phone never adds it to an existing policy.
+
 ## Architecture
 
 ### Core modules and optional plugins
 
-Janus Core includes SSH, A2X Agent, MySQL, PostgreSQL and CLI IAM. To connect to Android or iOS devices or inspect a mobile app's SQLite database, install Janus Mobile with `janus plugin install mobile`.
+Janus Core includes SSH, A2X Agent, MySQL, PostgreSQL and CLI IAM. To connect to Android or iOS devices or inspect a mobile app's SQLite database, install the mobile device manager on your Mac with `janus plugin install mobile-devices`.
 
-![Janus Core manages devices, sessions, credentials and plugins. The diagram shows built-in services and the optional Janus Mobile plugin.](assets/architecture-modules-en.png)
+![Janus Core manages devices, sessions, credentials and plugins. The diagram shows built-in services and the mobile-devices and remote-approval plugins.](assets/architecture-modules-en.png)
 
 [View SVG](assets/architecture-modules-en.svg) · [High-resolution PNG](assets/architecture-modules-en.png) · [Mermaid source](assets/architecture-modules-en.mmd)
 
@@ -268,7 +294,7 @@ Run `janus profile DEVICE_ID --refresh` for the account overview. Add `--databas
 
 ## Development
 
-Source builds require Go 1.25+ (or a newer version required by your macOS) and Xcode Command Line Tools with Swift.
+Source builds require Go 1.26+ (or a newer version required by your macOS) and Xcode Command Line Tools with Swift.
 
 ```sh
 go test ./...
@@ -287,15 +313,15 @@ Account IDs use `janusacc-xxxx-xxxx-xxxx-xxxxxxxxxxxx` (36 characters, with a ra
 
 ## Mobile devices
 
-Starting with 0.4.0, the optional official mobile plugin provides Android, iOS and mobile SQLite. Homebrew and standalone installs include Core and its native helpers. Upgrades preserve device IDs, history and SQLite registrations. Confirm the download at first interactive use or install explicitly.
+The `mobile-devices` plugin runs on your Mac and manages Android and iOS devices and mobile SQLite databases. Homebrew and standalone installs include Core and its native helpers. Upgrades preserve device IDs, history and SQLite registrations. Confirm the download at first interactive use or install explicitly.
 
 ```sh
 janus plugin list
-janus plugin install mobile
-janus plugin info mobile
-janus plugin upgrade mobile
-janus plugin rollback mobile
-janus plugin remove mobile
+janus plugin install mobile-devices
+janus plugin info mobile-devices
+janus plugin upgrade mobile-devices
+janus plugin rollback mobile-devices
+janus plugin remove mobile-devices
 ```
 
 Janus downloads the native macOS architecture and verifies SHA-256, Developer ID, notarization and protocol compatibility. Removal keeps registered devices. Open sessions retain their version. Plain `devices`, help and completion never launch the plugin. Missing plugins return `MOBILE_PLUGIN_REQUIRED` in scripts, agent sessions and JSON mode. Set `JANUS_NONINTERACTIVE=1` to suppress install prompts in automated terminals. Mobile targets never fall back to SSH.

@@ -37,11 +37,12 @@ with tempfile.TemporaryDirectory(prefix='janus-install-tests-') as tmp:
     before = digest(installed)
     assert not (prefix / 'bin/janus-mobile').exists()
     assert 'not installed' in run([str(installed), 'plugin', 'list'], env=env).stdout
-    assert 'mobile' in run([str(installed), '__complete', 'plugin', 'install', ''], env=env).stdout
+    completions = run([str(installed), '__complete', 'plugin', 'install', ''], env=env).stdout.splitlines()
+    assert 'mobile-devices' in completions and 'remote-approval' in completions
     assert 'Usage:' in run([str(installed), 'spawn', 'sqlite', '--help'], env=env).stdout
     for args in [['devices', '--mobile', '--json'], ['spawn', 'sqlite'], ['pair'], ['install', '--target', 'example.apk']]:
         failed = run([str(installed), *args], env=env, ok=False)
-        assert 'MOBILE_PLUGIN_REQUIRED' in failed.stderr and 'janus plugin install mobile' in failed.stderr, failed
+        assert 'MOBILE_PLUGIN_REQUIRED' in failed.stderr and 'janus plugin install mobile-devices' in failed.stderr, failed
         assert not failed.stdout, failed
     assert not (Path(env['HOME']) / '.janus/base/plugins').exists()
     assert json.loads(run([str(installed), 'devices', '--json'], env=env).stdout) == []

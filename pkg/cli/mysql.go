@@ -136,8 +136,10 @@ func sqlComplete(s string)bool{return sqlresult.StatementComplete(s,false)}
 func addMySQLCommands(root *cobra.Command,r database.Runtime){
     root.AddCommand(&cobra.Command{Use:"__mysql-owner",Aliases:[]string{"__postgresql-owner"},Hidden:true,Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{var start database.Startup;decoder:=json.NewDecoder(io.LimitReader(cmd.InOrStdin(),100<<10));decoder.DisallowUnknownFields();if err:=decoder.Decode(&start);err!=nil{return errors.New("invalid database startup")};if err:=r.RunOwner(cmd.Context(),start);err!=nil{if writeErr:=database.WriteStartupFailure(cmd.OutOrStdout(),err);writeErr!=nil{return writeErr};return &reportedBatchError{"database owner startup failed"}};return nil}})
     session:=&cobra.Command{Use:"session",Short:"Manage PostgreSQL, MySQL, CLI provider and website authenticated sessions."}
+    var remoteApproval bool
     var idleTimeout time.Duration
-    serve:=&cobra.Command{Use:"serve",Short:"Serve CLI identity, read-only PostgreSQL and authorized MySQL operations over stdio.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{return sessionserve.Serve(cmd.Context(),r.Store,r.Namespace,cmd.InOrStdin(),cmd.OutOrStdout(),idleTimeout)}}
+    serve:=&cobra.Command{Use:"serve",Short:"Serve CLI identity, read-only PostgreSQL and authorized MySQL operations over stdio.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{if remoteApproval{return remoteApprovalSession(cmd)};return sessionserve.Serve(cmd.Context(),r.Store,r.Namespace,cmd.InOrStdin(),cmd.OutOrStdout(),idleTimeout)}}
+    serve.Flags().BoolVar(&remoteApproval,"remote-approval",false,"Request a phone-approved MySQL read session from the local Janus service.")
     serve.Flags().DurationVar(&idleTimeout,"idle-timeout",15*time.Minute,"Idle authorization timeout (5m to 1h); successful operations reset it")
     session.AddCommand(serve)
     session.AddCommand(&cobra.Command{Use:"list",Short:"List managed PostgreSQL, MySQL, CLI provider and website sessions as JSON.",Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{return databaseSessionCommand(cmd,r,"list","")}})

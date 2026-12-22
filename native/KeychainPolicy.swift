@@ -6,7 +6,7 @@ func checked(_ status: OSStatus) throws {
     if status != errSecSuccess { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
 }
 let label = "Janus SSH password"
-// Trust only this helper; LocalAuthentication gates every credential read.
+// Trust only this helper. Connection approval is enforced before credential reads.
 // Signed releases retain their designated identity across installation paths.
 // Ad-hoc rebuilds may require renewal after user authentication.
 func makeAccess() throws -> SecAccess {
@@ -65,7 +65,7 @@ func policyIsProtected(_ access: SecAccess) -> Bool {
     }
     return found
 }
-// All stored-password reads require fresh macOS user authentication, regardless
+// Require a fresh native decision before reading a stored password, regardless
 // of how Security.framework normalizes a persisted item's ACL flags.
 func authorizedSecret(authorize: () -> Bool, read: () throws -> Data) throws -> Data {
     guard authorize() else { throw NSError(domain: "JanusAuthorization", code: 1) }

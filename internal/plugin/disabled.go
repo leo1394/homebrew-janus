@@ -11,7 +11,7 @@ import (
 )
 
 type Manager struct{}
-var unsupported=errors.New("MOBILE_PLUGIN_UNSUPPORTED: mobile plugins are disabled on this host")
+var unsupported=errors.New("MOBILE_PLUGIN_UNSUPPORTED: the mobile-devices plugin is disabled on this host")
 func New(string)*Manager{return &Manager{}}
 func (*Manager)manage(*cobra.Command,string)error{return unsupported}
 func (*Manager)Run(*cobra.Command,mobileapi.Call)([]janus.Device,error){return nil,unsupported}

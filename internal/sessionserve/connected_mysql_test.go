@@ -21,8 +21,8 @@ func TestReadBackendRequiresExistingConnectionWithoutNativeFallback(t *testing.T
 }
 func TestReadBackendUsesOwnerProtocolAndRejectsOldOwner(t *testing.T){
     for _,version:=range []int{0,1}{t.Run(string(rune('0'+version)),func(t *testing.T){
-        dir,err:=os.MkdirTemp("/private/tmp","jsreuse-");if err!=nil{t.Fatal(err)};defer os.RemoveAll(dir)
-        s:=store.Store{Root:dir};if err=os.Mkdir(filepath.Join(dir,"mysql"),0700);err!=nil{t.Fatal(err)}
+        dir:=socketTestDir(t,"jsreuse-")
+        s:=store.Store{Root:dir};if err:=os.Mkdir(filepath.Join(dir,"mysql"),0700);err!=nil{t.Fatal(err)}
         path:=filepath.Join(dir,"mysql","owner.sock");listener,err:=net.ListenUnix("unix",&net.UnixAddr{Name:path,Net:"unix"});if err!=nil{t.Fatal(err)};defer listener.Close();if err=os.Chmod(path,0600);err!=nil{t.Fatal(err)}
         p:=janus.Profile{ID:"database:fixture",Platform:"database",Type:"mysql"};requests:=make(chan string,20);done:=make(chan struct{})
         go func(){defer close(done);for{c,e:=listener.Accept();if e!=nil{return};go func(){defer c.Close();decoder:=json.NewDecoder(c);encoder:=json.NewEncoder(c);for{var q database.Request;if decoder.Decode(&q)!=nil{return};requests<-q.Method;r:=database.Response{ID:q.ID,DeviceID:p.ID,Binding:database.Binding(p),Accepting:true,ReadAccessVersion:version};switch q.Method{case "read-open":r.Session=&database.SessionInfo{ID:"read-child"};case "read":r.ReadResult=&database.ReadResult{RowCount:1};case "status":default:r.Error="unexpected_method"};if encoder.Encode(r)!=nil{return}}}()}}()

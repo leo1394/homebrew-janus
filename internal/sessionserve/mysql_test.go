@@ -20,8 +20,14 @@ func(b *fakeBackend)Execute(ctx context.Context,e execution)(database.ReadResult
 func(b *fakeBackend)Close(){b.closed.Store(true)}
 type harness struct{s store.Store;p janus.Profile;b *fakeBackend;writer *io.PipeWriter;reader *io.PipeReader;decoder *json.Decoder;done chan error;cancel context.CancelFunc}
 func newHarness(t *testing.T,b *fakeBackend,idle time.Duration)*harness{return databaseHarness(t,b,idle,"mysql")}
+func socketTestDir(t *testing.T,prefix string)string{
+    t.Helper()
+    base,err:=filepath.EvalSymlinks("/tmp");if err!=nil{t.Fatal(err)}
+    dir,err:=os.MkdirTemp(base,prefix);if err!=nil{t.Fatal(err)};t.Cleanup(func(){os.RemoveAll(dir)})
+    return dir
+}
 func databaseHarness(t *testing.T,b *fakeBackend,idle time.Duration,provider string)*harness{
-    t.Helper();dir,err:=os.MkdirTemp("/private/tmp","jsql-");if err!=nil{t.Fatal(err)};t.Cleanup(func(){os.RemoveAll(dir)})
+    t.Helper();dir:=socketTestDir(t,"jsql-")
     s:=store.Store{Root:dir};p,a,_,err:=s.PrepareDatabase(provider,"fixture","localhost",3306,"test","","verify");if err!=nil{t.Fatal(err)};p,err=s.RegisterDatabase(p,a);if err!=nil{t.Fatal(err)}
     input,writer:=io.Pipe();reader,output:=io.Pipe();ctx,cancel:=context.WithCancel(context.Background())
     h:=&harness{s:s,p:p,b:b,writer:writer,reader:reader,decoder:json.NewDecoder(reader),done:make(chan error,1),cancel:cancel}

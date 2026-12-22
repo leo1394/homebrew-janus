@@ -65,6 +65,10 @@ func authorize(_ reason: String, parent: pid_t) -> Bool {
 #if JANUS_IDENTITY_MIGRATOR
 runIdentityMigration()
 #endif
+#if JANUS_APPROVAL_TEST
+try DualApprovalTests.main()
+exit(0)
+#endif
 let args = CommandLine.arguments
 if args.count == 2 && args[1] == "--exclusive-recovery" {
     do {
@@ -97,6 +101,7 @@ if args.count == 2 && args[1] == "--exclusive-recovery" {
         exit(0)
     } catch { fail("exclusive recovery Keychain operation failed") }
 }
+if args.count == 2 && args[1] == "--approval-policy" { ApprovalPolicy.command() }
 if args.count == 2 && args[1] == "--database-credential" { runDatabaseCredential() }
 if args.count == 2 && args[1] == "--agenux-mfa" { runAgenuxMFA() }
 if args.count == 2 && args[1] == "--build-info" {
@@ -264,7 +269,14 @@ do {
         trace("acl_policy_complete")
         let reason = sshApprovalReason(deviceLabel, binding: sshBinding, needsMigration: needsMigration)
         credentialStage = "owner_authorization"
-        var secret = try authorizedSecret(authorize: { authorize(reason, parent: parent) }, read: {
+        var secret = try authorizedSecret(authorize: {
+            if let id = env["JANUS_SSH_DEVICE_ID"] {
+                guard deviceLabel != nil, let name = env["JANUS_SSH_DEVICE_NAME"], let kind = env["JANUS_SSH_DEVICE_KIND"] else { return false }
+                return DualApproval.authorizeConnection(reason, user + "@" + host.lowercased() + ":" + String(port), parent,
+                                                        id: id, name: name, kind: kind, namespace: credentialNamespace, migration: needsMigration)
+            }
+            return authorize(reason, parent: parent)
+        }, read: {
             guard getppid() == parent else { throw NSError(domain: "Janus", code: 3) }
             if needsMigration {
                 credentialStage = "acl_migration"

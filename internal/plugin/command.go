@@ -23,12 +23,12 @@ import (
 type asset struct{Version,URL,Digest string;Size int}
 
 func(a asset)archive()download.Asset{
-    return download.Asset{URL:a.URL,SHA256:a.Digest,Size:int64(a.Size),Limit:maxArchive,Slot:"janus-mobile-"+runtime.GOARCH,Label:"Janus Mobile "+a.Version}
+    return download.Asset{URL:a.URL,SHA256:a.Digest,Size:int64(a.Size),Limit:maxArchive,Slot:"janus-mobile-"+runtime.GOARCH,Label:"Janus Mobile Devices "+a.Version}
 }
 
 // Resolve only official, stable release assets. Never execute PATH plugins.
 func latest(ctx context.Context)(asset,error){
-    data,e:=download.Metadata(ctx,download.LatestURL)
+    data,e:=download.Metadata(ctx,download.PluginURL())
     if e!=nil{return asset{},fmt.Errorf("MOBILE_PLUGIN_DOWNLOAD: release metadata %w",e)}
     return parseRelease(data)
 }
@@ -45,6 +45,7 @@ func parseRelease(data []byte)(asset,error){
     for _,a:=range release.Assets{
         v:=strings.TrimSuffix(strings.TrimPrefix(a.Name,"janus-mobile_"),suffix)
         if !stable.MatchString(v)||a.Name!="janus-mobile_"+v+suffix{continue}
+        if !download.MatchingPlugin(release.Tag,v){return asset{},invalid}
         digest,ok:=strings.CutPrefix(a.Digest,"sha256:")
         if a.Size<=0||a.Size>maxArchive{return asset{},invalid}
         if !ok||len(digest)!=64{return asset{},invalid}
@@ -52,7 +53,7 @@ func parseRelease(data []byte)(asset,error){
         selected=asset{v,metadata.Repository+"/releases/download/"+release.Tag+"/"+a.Name,digest,a.Size}
     }
     if selected.Version!=""{return selected,nil}
-    return asset{},errors.New("no official mobile plugin for this host in the latest stable release")
+    return asset{},errors.New("no official mobile-devices plugin for this host in the matching Core release")
 }
 
 func interactive(cmd *cobra.Command,c mobileapi.Call)bool{
@@ -71,7 +72,7 @@ func (m *Manager)install(cmd *cobra.Command,upgrade,ask bool)error{
     a,e:=m.latest(cmd.Context())
     if e!=nil{if ask{return fmt.Errorf("%w (%v)",missing,e)};return e}
     if ask{
-        fmt.Fprintf(cmd.ErrOrStderr(),"Install Janus Mobile %s (macOS %s, %.2f MiB)? [y/N] ",a.Version,runtime.GOARCH,float64(a.Size)/(1<<20))
+        fmt.Fprintf(cmd.ErrOrStderr(),"Install mobile-devices %s on this Mac (%s, %.2f MiB)? [y/N] ",a.Version,runtime.GOARCH,float64(a.Size)/(1<<20))
         answer,e:=bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
         if e!=nil||!strings.EqualFold(strings.TrimSpace(answer),"y")&&!strings.EqualFold(strings.TrimSpace(answer),"yes"){return missing}
     }
@@ -79,7 +80,7 @@ func (m *Manager)install(cmd *cobra.Command,upgrade,ask bool)error{
     if e!=nil{return fmt.Errorf("MOBILE_PLUGIN_DOWNLOAD: plugin archive %w",e)}
     if f,ok:=cmd.ErrOrStderr().(*os.File);ok&&term.IsTerminal(int(f.Fd())){fmt.Fprintln(f,"==> Verifying signature and notarization")}
     if e=m.activate(cmd,a,data,upgrade);e!=nil{return e}
-    fmt.Fprintln(cmd.ErrOrStderr(),"Installed Janus Mobile",a.Version)
+    fmt.Fprintln(cmd.ErrOrStderr(),"Installed mobile-devices",a.Version)
     return nil
 }
 
@@ -88,22 +89,22 @@ func (m *Manager)manage(cmd *cobra.Command,action string)error{
     if action=="install"||action=="upgrade"{return m.install(cmd,action=="upgrade",false)}
     if action=="list"||action=="info"{
         s,e:=m.read()
-        if errors.Is(e,missing){fmt.Fprintf(cmd.OutOrStdout(),"mobile  not installed  darwin/%s  janus plugin install mobile\n",runtime.GOARCH);return nil}
+        if errors.Is(e,missing){fmt.Fprintf(cmd.OutOrStdout(),"mobile-devices  not installed  darwin/%s  janus plugin install mobile-devices\n",runtime.GOARCH);return nil}
         if e!=nil{return e}
         v:=s.Current
         compatible:=v.Protocol==mobileapi.Protocol&&v.Arch==runtime.GOARCH
-        fmt.Fprintf(cmd.OutOrStdout(),"mobile  %s  darwin/%s  protocol %d  compatible=%t\n",v.Version,v.Arch,v.Protocol,compatible)
+        fmt.Fprintf(cmd.OutOrStdout(),"mobile-devices  %s  darwin/%s  protocol %d  compatible=%t\n",v.Version,v.Arch,v.Protocol,compatible)
         return nil
     }
     unlock,e:=m.lock();if e!=nil{return e};defer unlock()
     if action=="remove"{
         e=os.Remove(filepath.Join(m.dir,"current.json"));if e!=nil&&!os.IsNotExist(e){return e}
         m.prune(state{})
-        fmt.Fprintln(cmd.OutOrStdout(),"Mobile plugin removed. Device history and SQLite registrations retained.")
+        fmt.Fprintln(cmd.OutOrStdout(),"mobile-devices plugin removed. Device history and SQLite registrations retained.")
         return nil
     }
     s,e:=m.read();if e!=nil{return e}
-    if s.Previous.Directory==""{return errors.New("no previous mobile version available")}
+    if s.Previous.Directory==""{return errors.New("no previous mobile-devices version available")}
     f,e:=m.verified(s.Previous);if e!=nil{return e};defer f.Close()
     if e=handshake(cmd,f,s.Previous);e!=nil{return e}
     return m.write(state{Current:s.Previous,Previous:s.Current})

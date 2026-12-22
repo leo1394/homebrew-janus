@@ -117,6 +117,8 @@ func agentInstanceRoute(transport,name string)string{
 // by an identical account, host, port and selected credential in this registry.
 func(r *Runtime)agentMasterProfile(p janus.Profile,pending bool)(janus.Profile,bool,error){
     if err:=r.validateRegistration(p,pending);err!=nil{return p,pending,err}
+    // A shared terminal master would let an agent skip its own approval.
+    if r.SeparateApprovals{return p,pending,nil}
     rows,err:=r.Store.List();if err!=nil{return p,pending,err}
     var agent *janus.Profile
     for _,row:=range rows{

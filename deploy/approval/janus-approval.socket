@@ -1,0 +1,13 @@
+[Unit]
+Description=Janus local Agent approval socket
+
+[Socket]
+Service=janus-approval-core.service
+ListenStream=/run/janus-approval.sock
+SocketUser=root
+SocketGroup=janus-agents
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

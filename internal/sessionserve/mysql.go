@@ -114,6 +114,7 @@ func serveDatabase(provider string,parent context.Context,s store.Store,namespac
             if !normalizeDatabaseLease(p,&r){response["error"]="invalid_scope";break}
             account,err=s.Account(p.AccountID);if err!=nil||account.Provider!=provider||account.Host!=p.Host||account.User!=p.User||account.Port!=p.Port{response["error"]="resource_unavailable";break}
             b,err=factory(ctx,account,p,namespace,r,idle);if err!=nil{code:=safeError(err);response["error"]=code;if code==provider+"_connection_required"{response["next"]="Connect this saved device first: janus connect "+p.ID}else if code==provider+"_owner_upgrade_required"{response["next"]="This connected owner does not support read reuse. With the matching CLI, run janus disconnect "+p.ID+", then janus connect "+p.ID+". Existing interactive sessions are preserved by disconnect."};break};if !fresh(){return nil};requested=r
+            if _,remote:=b.(*restrictedReader);remote{requested.Scope.ReadAccess="current-database"}
             token:=make([]byte,16);if _,err=rand.Read(token);err!=nil{return errors.New("session_unavailable")};id=hex.EncodeToString(token)
             dir:=filepath.Join(s.Root,provider);if store.SecureDir(dir)!=nil{return errors.New("session_unavailable")};socket=filepath.Join(dir,id[:16]+".sock")
             listener,err=net.ListenUnix("unix",&net.UnixAddr{Name:socket,Net:"unix"});if err!=nil{return errors.New("session_unavailable")};if os.Chmod(socket,0600)!=nil{return errors.New("session_unavailable")}

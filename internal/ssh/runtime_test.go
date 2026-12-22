@@ -54,6 +54,23 @@ func TestSSHApprovalUsesSelectedDeviceOnSharedMaster(t *testing.T){
         })
     }
 }
+func TestIndependentAgentApproval(t *testing.T){
+    r,terminal:=fixture(t)
+    r.SeparateApprovals=true
+    agent,_,err:=r.Store.AddAgentType(terminal.User,terminal.Host,terminal.Port,"subsystem","pi")
+    if err!=nil{t.Fatal(err)}
+    if r.path(agent)==r.path(terminal){t.Fatal("agent can reuse another device's authorization")}
+    socket(t,r,terminal)
+    starts:=0
+    r.Run=func(_ context.Context,args,env []string,tty bool)error{
+        if env==nil{return nil}
+        if !strings.Contains(strings.Join(env,"\n"),"JANUS_SSH_DEVICE_ID="+agent.ID){t.Fatal("missing policy binding")}
+        starts++
+        socket(t,r,agent)
+        return nil
+    }
+    if _,err=r.agenuxArguments(context.Background(),agent);err!=nil||starts!=1{t.Fatal(starts,err)}
+}
 func TestReuseDoesNotLaunchOrAuthorize(t *testing.T){
     r,p:=fixture(t);socket(t,r,p);calls:=0
     r.Run=func(_ context.Context,args,env []string,terminal bool)error{calls++;if !strings.Contains(strings.Join(args," "),"-O check")||env!=nil{t.Fatal(args,env)};return nil}

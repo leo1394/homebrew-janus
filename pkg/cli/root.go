@@ -6,6 +6,7 @@ import (
     "fmt"
     "io"
     "os"
+    "runtime"
     "sort"
     "strings"
 
@@ -23,7 +24,7 @@ import (
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
 
-// Options supplies runtime adapters. The only default extension is the verified mobile plugin.
+// Options supplies runtime adapters. Optional extensions are resolved by the official plugin manager.
 type Options struct {
     Store store.Store
     Runtime janus.SSHRuntime
@@ -38,7 +39,7 @@ func New(options Options) (*cobra.Command, error) {
     if development.Root!="" {if s.Root!=""||options.Runtime!=nil{return nil,errors.New("development environment conflicts with injected store/runtime")};s=development}
     if s.Root == "" { var err error; s, err = store.Default(); if err != nil { return nil, err } }
     r := options.Runtime
-    if r == nil { r = &ssh.Runtime{Store:s,In:os.Stdin,Out:os.Stdout,Err:os.Stderr,CredentialNamespace:scope,AgentControlSocket:borrowedSocket} }
+    if r == nil { r = &ssh.Runtime{Store:s,In:os.Stdin,Out:os.Stdout,Err:os.Stderr,CredentialNamespace:scope,AgentControlSocket:borrowedSocket,SeparateApprovals:runtime.GOOS=="darwin"&&scope==""} }
     dbRuntime:=database.Runtime{Store:s,Namespace:scope}
     manager:=plugin.New(s.Root)
     mobileRuntime:=options.Mobile;if mobileRuntime==nil{mobileRuntime=manager}
@@ -51,6 +52,7 @@ func New(options Options) (*cobra.Command, error) {
     root.CompletionOptions.DisableDefaultCmd = true
     version := &cobra.Command{Use:"version",Short:"Print the build version, release date and repository.",Args:cobra.NoArgs,Example:"  janus version",RunE:func(cmd *cobra.Command,args []string)error{_,err:=io.WriteString(cmd.OutOrStdout(),metadata.VersionText());return err}}
     root.AddCommand(version,skillCommand())
+    if runtime.GOOS=="linux"||runtime.GOOS=="darwin"{approval:=approvalCommand();if runtime.GOOS=="darwin"{configureApproval(approval,s,r,dbRuntime)};root.AddCommand(approval)}
     root.AddCommand(&cobra.Command{Use:"__manpage",Hidden:true,Args:cobra.NoArgs,RunE:func(cmd *cobra.Command,args []string)error{_,err:=io.WriteString(cmd.OutOrStdout(),Manpage());return err}})
     devices := &cobra.Command{Use:"devices",Short:"List saved SSH, PostgreSQL, MySQL and AI agent devices, optionally including mobile devices.",Long:"List device IDs, names, platform, type, reusable-connection and network status. Use --mobile to include Android, iOS and saved SQLite devices. Default: --list. JSON uses null for unknown. CONNECTED reports local session reuse. READY checks for a MySQL greeting, a PostgreSQL SSLRequest response or an SSH banner (also for A2X). Probes share a 1.5s budget and never authenticate or execute SQL.",Args:cobra.NoArgs,Example:"  janus devices\n  janus devices --mobile\n  janus devices --json"}
     var asJSON, asList, includeMobile bool
@@ -61,6 +63,15 @@ func New(options Options) (*cobra.Command, error) {
     devices.RunE = func(cmd *cobra.Command,args []string) error {
         rows,err:=s.List();if err!=nil{return err}
         result,err:=networkDevices(cmd.Context(),rows,r,dbRuntime);if err!=nil{return err}
+        if runtime.GOOS=="darwin"{
+            settings,e:=approvalTable(cmd.Context(),rows,scope)
+            for i,p:=range rows{
+                if e!=nil{result[i].Approval="unknown";continue}
+                policy:=settings[p.ID]
+                result[i].Approval=policy.Mode
+                if !asJSON{result[i].Approval=approvalLabel(policy)}
+            }
+        }
         if includeMobile{
             extra,e:=mobileRuntime.Run(cmd,mobileapi.Call{Method:"device.list",JSON:asJSON});if e!=nil{return e}
             seen:=map[string]bool{}
@@ -73,14 +84,24 @@ func New(options Options) (*cobra.Command, error) {
         if asJSON{return json.NewEncoder(cmd.OutOrStdout()).Encode(result)}
         if len(result)==0{fmt.Fprintln(cmd.OutOrStdout(),"No devices saved. Add one with: janus spawn USER@HOST [-p PORT]");return nil}
         // Pad uncoloured values before adding ANSI so columns remain aligned.
-        cells:=[][]string{{"ID","NAME","PLATFORM","TYPE","CONNECTED","READY"}}
+        cells:=[][]string{{"ID","NAME","PLATFORM","TYPE","APPROVAL","CONNECTED","READY"}}
         color:=false;if f,ok:=cmd.OutOrStdout().(*os.File);ok{_,noColor:=os.LookupEnv("NO_COLOR");color=term.IsTerminal(int(f.Fd()))&&!noColor&&os.Getenv("TERM")!="dumb"}
-        for _,d:=range result{cells=append(cells,[]string{d.ID,d.Name,d.Platform,d.Type,strings.ReplaceAll(status(d.Connected,false),"\ufe0e",""),strings.ReplaceAll(status(d.Ready,false),"\ufe0e","")})}
+        for _,d:=range result{
+            if d.Platform=="android"||d.Platform=="ios"||d.Platform=="database"&&d.Type=="sqlite"{d.Approval="-"}
+            cells=append(cells,[]string{d.ID,d.Name,d.Platform,d.Type,d.Approval,strings.ReplaceAll(status(d.Connected,false),"\ufe0e",""),strings.ReplaceAll(status(d.Ready,false),"\ufe0e","")})
+        }
         // The text presentation selector has zero terminal width; add it after padding.
         text:=strings.ReplaceAll(displayTable(cells),"✔","✔︎");if color{text=strings.NewReplacer("✔︎","\x1b[32m✔︎\x1b[0m","✘","\x1b[31m✘\x1b[0m").Replace(text)}
         _,err=io.WriteString(cmd.OutOrStdout(),text);return err
     }
-    root.AddCommand(devices,manager.Command())
+    root.AddCommand(devices,manager.Command(func()error{
+        rows,err:=s.List();if err!=nil{return err}
+        policies,err:=approvalTable(root.Context(),rows,scope);if err!=nil{return err}
+        var blocked []string
+        for _,p:=range rows{if v,ok:=policies[p.ID];ok&&v.Mode!="local"{blocked=append(blocked,p.ID+" ("+v.Mode+")")}}
+        if len(blocked)>0{return fmt.Errorf("remote-approval plugin is required by %s; review janus approval show before removing",strings.Join(blocked,", "))}
+        return nil
+    }))
     var emptyAgent,exclusiveAgent bool
     var shareMCP string
     selectProfile:=func(cmd *cobra.Command,args []string)(janus.Profile,error){
@@ -185,7 +206,7 @@ func New(options Options) (*cobra.Command, error) {
         if p.IsSQLite(){return mobileapi.Do(cmd,mobileRuntime,mobileapi.Call{Method:"device.rename",ID:p.ID,Name:name})}
         return s.RenameLocked(p.ID,name)
     }})
-    spawn:=&cobra.Command{Use:"spawn [SSH options] USER@HOST\n  janus spawn sqlite [MOBILE_ID] [--app PACKAGE] [--database ID] [--mode auto|live|snapshot] [--readonly]\n  janus spawn postgresql USER@HOST [-p 5432] [-d NAME|--database NAME] [--ca FILE] [--tls auto|verify|disabled] [--no-client]\n  janus spawn mysql USER@HOST [-p PORT] [-d NAME|--database NAME] [--ca FILE] [--tls auto|verify|disabled] [--no-client]\n  janus spawn agent [USER@HOST|TERMINAL_ID|NAME] [-p PORT] [--agent-transport subsystem|stdio] [--instance NAME] [--type NAME] [--share-mcp FILE]",Short:"Register or reuse an SSH, PostgreSQL, MySQL, mobile SQLite or A2X agent device.",Long:"Register or reuse a device and open a session.\n\nSSH: pass SSH arguments directly, without an extra ssh word. New SSH devices are saved only after authentication and a successful master check. New sessions reuse that master.\nUse sqlite with the optional mobile plugin to inspect an authorized mobile app database. Start read-only with --mode auto, live or snapshot.\nPostgreSQL: use postgresql, postgres or pg USER@HOST. Use -d NAME or --database NAME. If omitted, try the login role database, then postgres only if that database does not exist.\nMySQL: use mysql USER@HOST to register an account and device after successful authentication, then confirm whether to enter an interactive SQL session (Enter/y/yes enters; n/no exits). Use --no-client to skip the prompt and SQL client. New devices verify TLS first and ask before trusting a certificate or allowing plaintext. Existing devices reuse saved settings. Use --tls auto to try upgrading a saved plaintext device.\nAgent: use agent USER@HOST to connect to an A2X agent over SSH. Pass a terminal device ID or name, or omit the target to select an SSH terminal and reuse its account, host and port; an existing agent device follows connect.\n\nOptional SSH flags (OpenSSH passthrough):\n  -p PORT       SSH port (default: SSH configuration or 22)\n  -l USER       Login username\n  -i FILE       Identity file\n  -F FILE       SSH configuration file\n  -J HOST       Jump host\n  -o KEY=VALUE  SSH option; see ssh(1) for additional options\n\nOptional MySQL flags:\n  -p, --port PORT       MySQL port (default: 3306)\n  --database NAME       Initial database; omit to connect without selecting one\n  --ca FILE             PEM CA certificate (default: system trust)\n  --tls auto|verify|disabled TLS mode (default: auto, verify is strict, disabled is unencrypted)\n\nOptional agent flags:\n  -p, --port PORT                    SSH port (default: selected terminal port, otherwise 7263)\n  --agent-transport subsystem|stdio  Transport (default: subsystem; saved devices unchanged)\n  --instance NAME                    Instance route; omit to discover and select\n  --type NAME                        Expected agent type (not an instance route)\n  --share-mcp FILE                   Explicit local MCP tool allowlist JSON\n\nPasswords are entered in the native dialog and stored only in macOS Keychain. Run janus spawn mysql --help or janus spawn agent --help for connection options.",DisableFlagParsing:true,Example:"  janus spawn user@example.com -p 3233\n  janus spawn mysql user@db.example.com -p 3306\n  janus spawn mysql user@db.example.com --ca /path/to/ca.pem\n  janus spawn agent\n  janus spawn agent user@example.com -p 7263",ValidArgsFunction:completeSpawn}
+    spawn:=&cobra.Command{Use:"spawn [SSH options] USER@HOST\n  janus spawn sqlite [MOBILE_ID] [--app PACKAGE] [--database ID] [--mode auto|live|snapshot] [--readonly]\n  janus spawn postgresql USER@HOST [-p 5432] [-d NAME|--database NAME] [--ca FILE] [--tls auto|verify|disabled] [--no-client]\n  janus spawn mysql USER@HOST [-p PORT] [-d NAME|--database NAME] [--ca FILE] [--tls auto|verify|disabled] [--no-client]\n  janus spawn agent [USER@HOST|TERMINAL_ID|NAME] [-p PORT] [--agent-transport subsystem|stdio] [--instance NAME] [--type NAME] [--share-mcp FILE]",Short:"Register or reuse an SSH, PostgreSQL, MySQL, mobile SQLite or A2X agent device.",Long:"Register or reuse a device and open a session.\n\nSSH: pass SSH arguments directly, without an extra ssh word. New SSH devices are saved only after authentication and a successful master check. New sessions reuse that master.\nUse sqlite with the optional mobile-devices plugin to inspect an authorized mobile app database. Start read-only with --mode auto, live or snapshot.\nPostgreSQL: use postgresql, postgres or pg USER@HOST. Use -d NAME or --database NAME. If omitted, try the login role database, then postgres only if that database does not exist.\nMySQL: use mysql USER@HOST to register an account and device after successful authentication, then confirm whether to enter an interactive SQL session (Enter/y/yes enters; n/no exits). Use --no-client to skip the prompt and SQL client. New devices verify TLS first and ask before trusting a certificate or allowing plaintext. Existing devices reuse saved settings. Use --tls auto to try upgrading a saved plaintext device.\nAgent: use agent USER@HOST to connect to an A2X agent over SSH. Pass a terminal device ID or name, or omit the target to select an SSH terminal and reuse its account, host and port; an existing agent device follows connect.\n\nOptional SSH flags (OpenSSH passthrough):\n  -p PORT       SSH port (default: SSH configuration or 22)\n  -l USER       Login username\n  -i FILE       Identity file\n  -F FILE       SSH configuration file\n  -J HOST       Jump host\n  -o KEY=VALUE  SSH option; see ssh(1) for additional options\n\nOptional MySQL flags:\n  -p, --port PORT       MySQL port (default: 3306)\n  --database NAME       Initial database; omit to connect without selecting one\n  --ca FILE             PEM CA certificate (default: system trust)\n  --tls auto|verify|disabled TLS mode (default: auto, verify is strict, disabled is unencrypted)\n\nOptional agent flags:\n  -p, --port PORT                    SSH port (default: selected terminal port, otherwise 7263)\n  --agent-transport subsystem|stdio  Transport (default: subsystem; saved devices unchanged)\n  --instance NAME                    Instance route; omit to discover and select\n  --type NAME                        Expected agent type (not an instance route)\n  --share-mcp FILE                   Explicit local MCP tool allowlist JSON\n\nPasswords are entered in the native dialog and stored only in macOS Keychain. Run janus spawn mysql --help or janus spawn agent --help for connection options.",DisableFlagParsing:true,Example:"  janus spawn user@example.com -p 3233\n  janus spawn mysql user@db.example.com -p 3306\n  janus spawn mysql user@db.example.com --ca /path/to/ca.pem\n  janus spawn agent\n  janus spawn agent user@example.com -p 7263",ValidArgsFunction:completeSpawn}
     spawn.RunE=func(cmd *cobra.Command,args []string)error{
         if len(args)==0 || (len(args)==1 && (args[0]=="--help"||args[0]=="-h")){return cmd.Help()}
         if args[0]=="agent" { return commandError("janus spawn agent",spawnAgent(cmd,s,r,args[1:])) }

@@ -50,20 +50,66 @@ janus rename builder@example.com 'Build Server'
 janus connect 'Build Server'
 ```
 
-列表字段为 `ID NAME PLATFORM TYPE CONNECTED READY`。SSH 行显示
+列表字段为 `ID NAME PLATFORM TYPE APPROVAL CONNECTED READY`。SSH 行显示
 `PLATFORM=terminal`、`TYPE=ssh`，`terminal` 不是命令或别名。
 
 网络设备的 `CONNECTED` 表示本地连接可复用。`READY` 独立检查远端协议响应。MySQL 需要返回有效的握手包，PostgreSQL 需要响应 SSLRequest，SSH 和 A2X 需要返回 SSH 协议标识。探测不登录、不读取密码、不执行 SQL，也不验证 Agent 实例是否可用。
 
 每次列表查询对同一协议、主机和端口只探测一次，最多 8 路并发。单个目标在 1 秒内未返回有效响应时显示 `✘`。整批网络探测限时 1.5 秒，来不及完成的项目显示 `-`。成功显示 `✔︎`。JSON 对应 `false`、`null` 和 `true`。
 
+### 插件版本
+
+从 0.5.0 起，Core、`mobile-devices` 和 `remote-approval` 共用发行版本号。升级 Core 后，按需对已安装的插件执行 `janus plugin upgrade mobile-devices` 和 `janus plugin upgrade remote-approval`。Ubuntu 使用 `sudo janus plugin upgrade remote-approval`。执行 `janus plugin list` 核对版本。升级 Core 会保留原有插件。
+
+### 远程授权插件（macOS 和 Ubuntu）
+
+使用 `janus plugin list` 或 `janus plugin info remote-approval` 检查服务。本机授权（`local`）由 Janus Core 内置。可选的 `remote-approval` 插件负责手机配对、通知和远程审批通信。设备策略、最终验签和连接仍由 Core 管理。首次安装、旧服务迁移和离线包使用方式见 [Approval 插件](deploy/approval/PLUGIN.md)。
+
+### 按设备管理连接授权（macOS）
+
+Relay、Push Gateway 和独立 APNs 服务由同级项目 janus-relay 提供，支持 Docker Compose 和 systemd 部署。
+
+手机审批默认通过 Tailscale 私网。启用自托管 Janus Approval Relay 验收版后，可用 `janus approval pair --transport relay --inline` 生成一次性二维码。iPhone 无需连接 Tailscale 即可扫码，原私网配对仍可使用。
+
+使用支持策略的同版签名 CLI 和原生助手。修改前请断开可复用连接，修改本身需要本机 Touch ID 或系统密码。直接执行 `janus approval set` 可交互选择设备和方式。
+
+新设备默认使用 `local`。切换到 `remote`、`either`、`both` 或 `quorum` 前，先运行 `janus approval transport show`。当前启用的通道至少要有一个通知地址。私网使用 `sudo janus approval transport set private --private-endpoint https://host.example:28443`，中继使用 `sudo janus approval transport set relay --relay-origin https://relay.example`。请替换为实际证书域名和端口或已注册的中继地址。改址后用原手机重新扫码配对。服务不可用或缺少地址时，原策略保持不变，仍可切回 `local`。
+
+```sh
+janus devices
+janus approval show DEVICE_ID
+janus approval show DEVICE_ID --json
+janus approval set DEVICE_ID --mode either
+janus approval policy DEVICE_ID --mode both
+```
+
+| 模式 | 新连接的批准要求 |
+|---|---|
+| `local` | 仅本机 |
+| `remote` | 仅所选手机，失联不会降级为本机验证 |
+| `either` | 本机和手机都可处理，先到的有效决定生效 |
+| `both` | 本机与手机均须批准同一笔申请 |
+| `quorum` | 至少两部不同手机达到指定门限，本机不计票 |
+
+涉及手机的请求有效期为 120 秒。达到门限前任何有效拒绝都会终止请求。设备 ID 绑定策略，重命名后仍有效。新策略仅用于本机保存的 MySQL、PostgreSQL、SSH 和 A2X 连接。数据库写入、凭据管理、主机密钥信任和 Agent MFA 仍单独验证。移动插件设备不使用这套策略。旧版 CLI 不执行新策略，请统一使用新版。
+
+先启动 Mac 审批服务并用 `janus approval pair --inline` 配对主手机。可为其他审批人分别指定其 Tailscale IPv4 地址，扫码后用 `approvers` 核对公钥指纹。以下地址为示例。
+
+```sh
+janus approval pair --phone-ip 100.64.0.22 --inline
+janus approval approvers
+janus approval set DEVICE_ID --mode quorum --threshold 2
+```
+
+可用 `--approvers FINGERPRINT_1,FINGERPRINT_2` 指定审批名单。默认单手机模式使用主手机，门限模式使用设置时全部已配对的不同手机公钥。每把公钥只计一票，最多 16 把。后续配对不会自动更改已有名单。请由管理员核实每部手机属于不同审批人。证书或公钥更换后需重新核对并设置相应策略。
+
 ## 架构
 
 ### 核心模块与可选插件
 
-Janus Core 默认提供 SSH、A2X Agent、MySQL、PostgreSQL 和 CLI IAM 服务。需要连接 Android、iOS 设备或查看移动应用的 SQLite 数据库时，运行 `janus plugin install mobile` 安装 Janus Mobile。
+Janus Core 默认提供 SSH、A2X Agent、MySQL、PostgreSQL 和 CLI IAM 服务。需要连接 Android、iOS 设备或查看移动应用的 SQLite 数据库时，运行 `janus plugin install mobile-devices` 在 Mac 上安装移动设备管理插件。
 
-![Janus Core 的设备、会话、凭据和插件管理模块，以及内置服务与按需安装的 Janus Mobile 插件](assets/architecture-modules-zh-CN.png)
+![Janus Core 的设备、会话、凭据和插件管理模块，以及内置服务与可选的移动设备管理和远程授权插件](assets/architecture-modules-zh-CN.png)
 
 [查看矢量图](assets/architecture-modules-zh-CN.svg) · [高清 PNG](assets/architecture-modules-zh-CN.png) · [Mermaid 源图](assets/architecture-modules-zh-CN.mmd)
 
@@ -265,7 +311,7 @@ MySQL 画像按账户、库或表汇总 `SELECT`、`INSERT`、`UPDATE`、`DELETE
 
 ## 开发
 
-源码构建需要 Go 1.25+（或当前 macOS 要求的更新版本）与带 Swift 的 Xcode Command Line Tools。
+源码构建需要 Go 1.26+（或当前 macOS 要求的更新版本）与带 Swift 的 Xcode Command Line Tools。
 
 ```sh
 go test ./...
@@ -284,15 +330,15 @@ make build
 
 ## 移动设备
 
-从 0.4.0 起，Android、iOS 和移动 SQLite 由可选的官方插件提供。Homebrew 和独立安装默认只安装主程序及原生助手。升级保留设备历史、SQLite 登记和设备 ID。首次使用移动功能可在交互终端确认下载，或手动安装。
+`mobile-devices` 安装在 Mac 上，用于管理 Android、iOS 设备和移动应用的 SQLite 数据库。Homebrew 和独立安装默认只安装主程序及原生助手。升级保留设备历史、SQLite 登记和设备 ID。首次使用移动功能可在交互终端确认下载，或手动安装。
 
 ```sh
 janus plugin list
-janus plugin install mobile
-janus plugin info mobile
-janus plugin upgrade mobile
-janus plugin rollback mobile
-janus plugin remove mobile
+janus plugin install mobile-devices
+janus plugin info mobile-devices
+janus plugin upgrade mobile-devices
+janus plugin rollback mobile-devices
+janus plugin remove mobile-devices
 ```
 
 插件按 macOS 架构下载。安装时验证 SHA-256、开发者签名、公证和协议。卸载保留设备记录，旧会话可继续使用已加载的版本。普通 `devices`、帮助和补全不启动插件。脚本、Agent 和 JSON 模式缺少插件时返回 `MOBILE_PLUGIN_REQUIRED`。自动化调用可设置 `JANUS_NONINTERACTIVE=1` 禁止自动询问安装。插件不会通过 SSH 代替移动连接。
