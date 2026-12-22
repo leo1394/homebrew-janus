@@ -18,6 +18,7 @@ import (
     "time"
 
     api "github.com/leo1394/homebrew-janus/internal/approvalapi"
+    "github.com/leo1394/homebrew-janus/internal/download"
     "github.com/spf13/cobra"
     "github.com/leo1394/homebrew-janus/internal/upgrade"
 )
@@ -139,6 +140,35 @@ func describe(cmd *cobra.Command)error{
     }
     fmt.Fprintln(out,"remote-approval  not installed  service  janus plugin install remote-approval")
     return nil
+}
+
+func installedVersion(path string)(string,error){
+    s,err:=state(path)
+    if errors.Is(err,Missing){return "",nil}
+    if err!=nil{return "",err}
+    if !versionPattern.MatchString(s.Current.Version)||!digestPattern.MatchString(s.Current.SHA256){return "",invalid}
+    return s.Current.Version,nil
+}
+
+func UpgradePlugin()upgrade.Plugin{
+    return upgrade.Plugin{Name:"remote-approval",Installed:func()(string,error){
+        if runtime.GOOS=="linux"{return installedVersion("/usr/local/libexec/janus-approval")}
+        h,err:=localTransportHost();if err!=nil{return "",err}
+        return installedVersion(h.binary())
+    },Prepare:func(ctx context.Context,data []byte,next string,out io.Writer)error{
+        if runtime.GOOS=="linux"&&os.Geteuid()!=0{return errors.New("run sudo janus upgrade on Ubuntu")}
+        if runtime.GOOS=="darwin"&&os.Geteuid()==0{return errors.New("run janus upgrade without sudo on macOS")}
+        h,err:=localTransportHost();if err!=nil{return err}
+        // Do not hold the approval lock across downloads. Manage checks again at activation.
+        lock,err:=api.TransportLock(h.dir,h.uid,true);if err!=nil{return err}
+        lock.Close()
+        path:=h.binary()
+        s,err:=state(path);if err!=nil{return err}
+        if _,err=verify(ctx,path,s.Current);err!=nil{return err}
+        a,_,err:=parseTarget(data,next);if err!=nil{return err}
+        _,err=download.Archive(ctx,a,out)
+        return err
+    }}
 }
 
 func Manage(cmd *cobra.Command,action string,guard func()error)error{

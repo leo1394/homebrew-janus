@@ -23,7 +23,7 @@ janus approval transport show
 
 Ubuntu 的通道查看、配对与插件变更使用 sudo。macOS 插件变更和配对使用登录用户。两端修改通道均需 sudo。专用 Mac 安装可将命令中的 janus 替换为 `"$HOME/Library/Application Support/JanusApproval/janus"`。
 
-正式发布包含本平台插件时可执行以下命令。下载使用与当前 Core 版本一致的官方稳定版的资产名和 SHA-256，检查平台、版本及握手。Mac 同时核对 Developer ID、团队、程序标识和公证。
+日常升级使用 `janus upgrade`，已完成服务拆分的 Ubuntu 主机使用 `sudo janus upgrade`。这会同时检查 Core 和已安装插件。直接通过包管理器更新 Core 后也可执行同一命令补齐插件。以下命令用于首次安装和单独维护。下载使用与当前 Core 版本一致的官方稳定版的资产名和 SHA-256，检查平台、版本及握手。Mac 同时核对 Developer ID、团队、程序标识和公证。
 
 ```sh
 janus plugin install remote-approval
@@ -37,7 +37,7 @@ janus plugin remove remote-approval
 ## 已部署主机迁移
 
 1. 在开发 Mac 执行 `make package-approval`，使用已配置的 Developer ID。生成 `build/approval-plugin/mac` 和 `build/approval-plugin/ubuntu`，可用 `LINUX_ARCH=arm64` 指定 Ubuntu 架构。将目标目录及校验清单通过可信渠道送到对应主机并独立核对来源。安装包不携带主机凭据。离线模式使用对应 Core 内置的插件摘要，不能用环境变量或任意校验文件替代。
-2. 在目标包目录执行 `bash install.sh --check`。确认没有待审批、配对或活动会话。Mac 使用 `bash install.sh --install`，Ubuntu 使用 `sudo /bin/bash install.sh --install`。升级脚本仅适用于原有服务首次迁移，后续用插件命令。
+2. 在目标包目录执行 `bash install.sh --check`。确认没有待审批、配对或活动会话。Mac 使用 `bash install.sh --install`，Ubuntu 使用 `sudo /bin/bash install.sh --install`。升级脚本仅适用于原有服务首次迁移，后续使用统一升级命令。
 3. Ubuntu 迁移前须确认旧配置的 Phone 或受管理员保护的独立公钥与现有主手机一致。脚本兼容共用此手机的 Relay 管理员公钥。它会把原 devices.json 复制到 Core 的独立目录，核对原件，保留原服务目录。部署前检查自定义 systemd drop-in，数据库专用限制应应用于 Core。脚本会复制已有的 10-acceptance.conf。
 4. 核对 `plugin info remote-approval` 和 `approval transport show`，Mac 再核对 `approval show DEVICE_ID`。验证手机原记录、通知只到达一次、签名决定和撤销。不要在回归中读取业务数据。
 5. 迁移启动失败时脚本尝试恢复旧程序和服务。Mac 备份在 JanusApproval 下的 plugin-backup.* 及旧程序旁的 .legacy，Ubuntu 在 /var/backups/janus-approval.*。恢复时先停止对应服务，核对备份和单元文件，避免把旧 Ubuntu 服务装入拆分后的新单元。

@@ -29,7 +29,11 @@ func PluginURL()string{
 }
 
 func MatchingPlugin(tag,version string)bool{
-    return tag=="v"+version&&releaseVersion.MatchString(version)&&(PluginURL()==LatestURL||version==metadata.Version)
+    return MatchingTarget(tag,version,metadata.Version)
+}
+
+func MatchingTarget(tag,version,target string)bool{
+    return tag=="v"+version&&releaseVersion.MatchString(version)&&(!releaseVersion.MatchString(target)||version==target)
 }
 
 type failure struct{reason string;retry bool}

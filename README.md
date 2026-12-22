@@ -59,7 +59,9 @@ Each listing checks each protocol, host and port combination once, with up to ei
 
 ### Plugin versions
 
-Starting with 0.5.0, Core, `mobile-devices` and `remote-approval` share the release version. After updating Core, run `janus plugin upgrade mobile-devices` and `janus plugin upgrade remote-approval` for plugins you already use. On Ubuntu, use `sudo janus plugin upgrade remote-approval`. Use `janus plugin list` to verify installed versions. Core upgrades leave existing plugins in place.
+Use `janus upgrade` to update Core and all installed plugins to the same stable version. Review the plan once, or use `janus upgrade --yes` for unattended updates. Janus skips missing and current plugins. Finish active approvals and sessions before upgrading. On a provisioned Ubuntu host, run `sudo janus upgrade` to include the session service.
+
+If a plugin fails after Core updates, rerun the same command to finish. This also works after updating Core directly through Homebrew. Check versions with `janus plugin list`. The individual plugin commands remain available for maintenance.
 
 ### Remote approval on macOS and Ubuntu
 
@@ -163,7 +165,7 @@ return JSON. Available capabilities depend on the remote Agent server.
 <tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>Change the unique, case-insensitive display name. SQLite filenames stay unchanged. Quote existing names with spaces. New names can span multiple words.</td></tr>
 <tr><td><code>help&nbsp;[command]</code>,&nbsp;<code>--help</code></td><td>Help without application initialization</td></tr>
 <tr><td><code>version</code>,&nbsp;<code>--version</code></td><td>Show version and build date</td></tr>
-<tr><td><code>upgrade&nbsp;[--yes]</code></td><td>Check stable releases and update an owned installation</td></tr>
+<tr><td><code>upgrade&nbsp;[--yes]</code></td><td>Upgrade Core and installed plugins together</td></tr>
 </table>
 
 `upgrade` never silently approves non-interactive updates or downgrades. For Homebrew installs, Janus compares the local Formula with the latest stable GitHub release.
@@ -319,7 +321,7 @@ The `mobile-devices` plugin runs on your Mac and manages Android and iOS devices
 janus plugin list
 janus plugin install mobile-devices
 janus plugin info mobile-devices
-janus plugin upgrade mobile-devices
+janus upgrade
 janus plugin rollback mobile-devices
 janus plugin remove mobile-devices
 ```

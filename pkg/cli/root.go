@@ -221,7 +221,7 @@ func New(options Options) (*cobra.Command, error) {
         switch args[0]{case "bash":_,err:=io.WriteString(cmd.OutOrStdout(),bashCompletion);return err;case "zsh":return root.GenZshCompletion(cmd.OutOrStdout());case "fish":return root.GenFishCompletion(cmd.OutOrStdout(),true)};return nil
     }}
     root.AddCommand(completion)
-    root.AddCommand(upgrade.Command())
+    root.AddCommand(upgrade.Command(manager.UpgradePlugins()...))
     for _,register:=range options.Extensions{if err:=register(root,r);err!=nil{return nil,err}}
     configureCommandHelp(root)
     return root,nil

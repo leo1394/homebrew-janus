@@ -28,6 +28,8 @@ func TestActionableFailureCategories(t *testing.T){
         {"janus profile","no cached profile; connect to the device or run janus profile ID --refresh","Cached profile lookup","--refresh"},
         {"janus devices","MOBILE_PLUGIN_DOWNLOAD: asset at github.com: connection reset","GitHub release download","janus plugin install mobile-devices"},
         {"janus plugin upgrade","MOBILE_PLUGIN_DOWNLOAD: release metadata at api.github.com: timeout","GitHub release download","janus plugin upgrade mobile-devices"},
+        {"janus upgrade","prepare remote-approval: approval service busy","Plugin preparation","active approval sessions"},
+        {"janus upgrade","Janus Core is at v1.2.0; plugin upgrade incomplete: remote-approval","Plugin activation","same upgrade command"},
         {"janus upgrade","ambiguous installation ownership; reinstall explicitly","Installation ownership or version","original package manager"},
         {"janus upgrade","Homebrew tap refresh failed for owner/tap: HTTPS fast-forward from origin failed: timed out","Homebrew tap refresh","HTTPS access"},
         {"janus upgrade","Homebrew Formula target changed; rerun upgrade for a new confirmation","Homebrew Formula verification","stable release"},

@@ -42,6 +42,10 @@ type release struct{
 func sum(b []byte)string{return fmt.Sprintf("%x",sha256.Sum256(b))}
 
 func parseRelease(data []byte)(download.Asset,release,error){
+    return parseTarget(data,metadata.Version)
+}
+
+func parseTarget(data []byte,target string)(download.Asset,release,error){
     var index struct{
         Tag string `json:"tag_name"`
         Draft,Prerelease bool
@@ -56,7 +60,7 @@ func parseRelease(data []byte)(download.Asset,release,error){
     for _,a:=range index.Assets{
         v:=strings.TrimSuffix(strings.TrimPrefix(a.Name,"janus-approval_"),suffix)
         if !versionPattern.MatchString(v)||a.Name!="janus-approval_"+v+suffix{continue}
-        if !download.MatchingPlugin(index.Tag,v){return asset,r,invalid}
+        if !download.MatchingTarget(index.Tag,v,target){return asset,r,invalid}
         digest,ok:=strings.CutPrefix(a.Digest,"sha256:")
         if !ok||!digestPattern.MatchString(digest)||a.Size<=0||a.Size>maxSize||r.Version!=""{return asset,r,invalid}
         asset=download.Asset{URL:metadata.Repository+"/releases/download/"+index.Tag+"/"+a.Name,

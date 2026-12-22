@@ -225,7 +225,11 @@ Print the installed version's workflow for SSH, PostgreSQL, MySQL and provider s
 Generate completion for the chosen shell. Device candidates use read-only metadata.
 .TP
 .B upgrade [--yes]
-Check the latest stable GitHub release. Ask before updating unless --yes is given.
+Upgrade Core and all installed plugins to the same stable GitHub release.
+One confirmation covers the listed changes unless --yes is given.
+Skip absent and current plugins. Run upgrade again to finish pending plugins
+even when Core is current. Finish active approval sessions first.
+On provisioned Ubuntu hosts use sudo janus upgrade to include the session service.
 Empty input, EOF, no and invalid responses cancel. Non-interactive input without
 --yes fails if an update is available. Source builds require a manual rebuild.
 Homebrew installs remain managed by their owning Formula. Never implicitly downgrade.

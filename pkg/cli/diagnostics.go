@@ -69,6 +69,12 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
             "sudo janus approval transport set relay --relay-origin https://relay.example",
             "After an address change, pair the phone again before enabling remote approval.")
     }
+    if path=="janus upgrade"&&strings.Contains(lower,"plugin upgrade incomplete"){
+        return set("Core is current. Some plugins still need an update.","Plugin activation","Resolve the reported error and rerun the same upgrade command.","janus plugin list")
+    }
+    if path=="janus upgrade"&&(strings.HasPrefix(lower,"prepare remote-approval:")||strings.HasPrefix(lower,"prepare mobile-devices:")){
+        return set("Upgrade stopped before installation.","Plugin preparation","Check the reported error and finish any active approval sessions. Retry the same upgrade command.")
+    }
     if strings.Contains(text,"MOBILE_PLUGIN_DOWNLOAD:"){
         action:="janus plugin install mobile-devices"
         if path=="janus plugin upgrade"{action="janus plugin upgrade mobile-devices"}

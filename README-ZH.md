@@ -59,7 +59,9 @@ janus connect 'Build Server'
 
 ### 插件版本
 
-从 0.5.0 起，Core、`mobile-devices` 和 `remote-approval` 共用发行版本号。升级 Core 后，按需对已安装的插件执行 `janus plugin upgrade mobile-devices` 和 `janus plugin upgrade remote-approval`。Ubuntu 使用 `sudo janus plugin upgrade remote-approval`。执行 `janus plugin list` 核对版本。升级 Core 会保留原有插件。
+执行 `janus upgrade`，一次确认即可将 Core 和已安装的插件升级到同一稳定版本。未安装的插件不会自动安装，已是目标版本的插件会跳过。非交互环境可用 `janus upgrade --yes`。升级前请先结束配对、审批和授权会话。已完成服务拆分的 Ubuntu 主机使用 `sudo janus upgrade`，同时更新会话服务。
+
+如果 Core 已升级但插件更新失败，重新执行同一条命令即可补齐。直接通过 Homebrew 更新 Core 后也可以这样同步插件。用 `janus plugin list` 核对版本。单独的插件命令仍可用于维护。
 
 ### 远程授权插件（macOS 和 Ubuntu）
 
@@ -182,7 +184,7 @@ Agent 设备显示为 `PLATFORM=a2x`，类型由远端服务确认。
 <tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>修改设备显示名，忽略大小写判重。SQLite 文件名不变。含空格的旧名称需加引号，新名称可用多个单词。</td></tr>
 <tr><td><code>help&nbsp;[command]</code>、<code>--help</code></td><td>无需初始化设备即可查看帮助</td></tr>
 <tr><td><code>version</code>、<code>--version</code></td><td>显示版本号与编译日期</td></tr>
-<tr><td><code>upgrade&nbsp;[--yes]</code></td><td>检查稳定版本，更新归属明确的安装</td></tr>
+<tr><td><code>upgrade&nbsp;[--yes]</code></td><td>一起升级 Core 和已安装的插件</td></tr>
 </table>
 
 `upgrade` 不会在非交互环境静默批准更新，也不会隐式降级。Homebrew 安装会先比对本地 Janus Formula 与 GitHub 最新稳定版。
@@ -336,7 +338,7 @@ make build
 janus plugin list
 janus plugin install mobile-devices
 janus plugin info mobile-devices
-janus plugin upgrade mobile-devices
+janus upgrade
 janus plugin rollback mobile-devices
 janus plugin remove mobile-devices
 ```

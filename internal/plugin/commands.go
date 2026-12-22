@@ -6,12 +6,21 @@ import (
     "runtime"
 
     "github.com/leo1394/homebrew-janus/internal/approvalplugin"
+    "github.com/leo1394/homebrew-janus/internal/upgrade"
     "github.com/spf13/cobra"
 )
 
 type extension struct{
     name,legacy string
     run func(*cobra.Command,string)error
+}
+
+func (m *Manager)UpgradePlugins()[]upgrade.Plugin{
+    var plugins []upgrade.Plugin
+    for _,p:=range []upgrade.Plugin{approvalplugin.UpgradePlugin(),m.mobileUpgrade()}{
+        if p.Name!=""{plugins=append(plugins,p)}
+    }
+    return plugins
 }
 
 func (m *Manager)Command(removalGuard ...func()error)*cobra.Command{

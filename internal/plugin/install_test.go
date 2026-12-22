@@ -102,10 +102,23 @@ func TestPackagedMobile(t *testing.T){
     if _,_,e=m.acquire();!errors.Is(e,invalid){t.Fatal("accepted modified worker",e)}
 }
 
+func TestMobileUpgradeDiscovery(t *testing.T){
+    m:=New(filepath.Join(t.TempDir(),"base"))
+    p:=m.mobileUpgrade()
+    if v,e:=p.Installed();v!=""||e!=nil{t.Fatal(v,e)}
+    if _,e:=os.Stat(m.root);!os.IsNotExist(e){t.Fatal("probe created plugin files")}
+    if e:=os.MkdirAll(m.dir,0700);e!=nil{t.Fatal(e)}
+    if e:=m.write(state{Current:version{Version:"0.4.2",Directory:"release-11"}});e!=nil{t.Fatal(e)}
+    if v,e:=p.Installed();v!="0.4.2"||e!=nil{t.Fatal(v,e)}
+    if e:=os.WriteFile(filepath.Join(m.dir,"current.json"),[]byte("invalid"),0600);e!=nil{t.Fatal(e)}
+    if _,e:=p.Installed();e==nil{t.Fatal("malformed record treated as absent")}
+}
+
 func TestReleaseSelectionAndPrompt(t *testing.T){
     arch:=map[string]string{"arm64":"arm64","amd64":"x86_64"}[runtime.GOARCH]
     entry:=fmt.Sprintf(`{"name":"janus-mobile_1.0.0_darwin_%s.tar.gz","size":100,"digest":"sha256:%s"}`,arch,strings.Repeat("a",64))
     release:=func(items string)[]byte{return []byte(`{"tag_name":"v1.0.0","assets":[`+items+`]}`)}
+    if _,e:=parseTarget(release(entry),"1.0.1");e==nil{t.Fatal("wrong Core target accepted")}
     a,e:=parseRelease(release(entry))
     if e!=nil||a.Version!="1.0.0"||!strings.HasSuffix(a.URL,"/v1.0.0/janus-mobile_1.0.0_darwin_"+arch+".tar.gz"){t.Fatal(a,e)}
     for _,items:=range []string{strings.Replace(entry,"1.0.0","1.0.1",1),entry+","+entry,strings.Replace(entry,"sha256:","",1),strings.Replace(entry,"darwin","linux",1),strings.Replace(entry,"1.0.0","../",1)}{

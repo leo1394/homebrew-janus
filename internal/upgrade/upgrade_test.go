@@ -22,7 +22,7 @@ func TestConfirmationDefaultsToNo(t *testing.T){
 func TestReleaseMetadata(t *testing.T){
     for _,tc:=range []struct{body string;status int;ok bool}{{`{"tag_name":"v1.10.0"}`,200,true},{`{"tag_name":"v1.0.0-rc1","prerelease":true}`,200,false},{`{"tag_name":"v1.0.0","draft":true}`,200,false},{`{`,200,false},{`{}`,404,false}}{
         fetch:=func(context.Context,string)([]byte,error){if tc.status!=200{return nil,errors.New("HTTP error")};return []byte(tc.body),nil}
-        got,err:=latest(context.Background(),fetch);if (err==nil)!=tc.ok{t.Fatal(tc,got,err)}
+        _,got,err:=latest(context.Background(),fetch);if (err==nil)!=tc.ok{t.Fatal(tc,got,err)}
     }
 }
 

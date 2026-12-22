@@ -8,6 +8,7 @@ import (
     "encoding/json"
     "errors"
     "fmt"
+    "io"
     "os"
     "path/filepath"
     "runtime"
@@ -16,6 +17,7 @@ import (
     "github.com/leo1394/homebrew-janus/internal/download"
     "github.com/leo1394/homebrew-janus/internal/metadata"
     "github.com/leo1394/homebrew-janus/internal/mobileapi"
+    "github.com/leo1394/homebrew-janus/internal/upgrade"
     "github.com/spf13/cobra"
     "golang.org/x/term"
 )
@@ -34,6 +36,10 @@ func latest(ctx context.Context)(asset,error){
 }
 
 func parseRelease(data []byte)(asset,error){
+    return parseTarget(data,metadata.Version)
+}
+
+func parseTarget(data []byte,target string)(asset,error){
     var release struct{
         Tag string `json:"tag_name"`
         Prerelease,Draft bool
@@ -45,7 +51,7 @@ func parseRelease(data []byte)(asset,error){
     for _,a:=range release.Assets{
         v:=strings.TrimSuffix(strings.TrimPrefix(a.Name,"janus-mobile_"),suffix)
         if !stable.MatchString(v)||a.Name!="janus-mobile_"+v+suffix{continue}
-        if !download.MatchingPlugin(release.Tag,v){return asset{},invalid}
+        if !download.MatchingTarget(release.Tag,v,target){return asset{},invalid}
         digest,ok:=strings.CutPrefix(a.Digest,"sha256:")
         if a.Size<=0||a.Size>maxArchive{return asset{},invalid}
         if !ok||len(digest)!=64{return asset{},invalid}
@@ -54,6 +60,18 @@ func parseRelease(data []byte)(asset,error){
     }
     if selected.Version!=""{return selected,nil}
     return asset{},errors.New("no official mobile-devices plugin for this host in the matching Core release")
+}
+
+func (m *Manager)mobileUpgrade()upgrade.Plugin{
+    return upgrade.Plugin{Name:"mobile-devices",Installed:func()(string,error){
+        s,err:=m.read()
+        if errors.Is(err,missing){return "",nil}
+        return s.Current.Version,err
+    },Prepare:func(ctx context.Context,data []byte,next string,out io.Writer)error{
+        a,err:=parseTarget(data,next);if err!=nil{return err}
+        _,err=download.Archive(ctx,a.archive(),out)
+        return err
+    }}
 }
 
 func interactive(cmd *cobra.Command,c mobileapi.Call)bool{
