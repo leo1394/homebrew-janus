@@ -16,6 +16,11 @@ import (
 )
 
 func TestCoreRequiresSignedTicketAndLiveTransport(t *testing.T){
+    t.Run("mysql",func(t *testing.T){testCoreTicket(t,ReadScope)})
+    t.Run("ssh",func(t *testing.T){testCoreTicket(t,SSHScope)})
+}
+
+func testCoreTicket(t *testing.T,scope string){
     key,_:=ecdsa.GenerateKey(elliptic.P256(),rand.Reader)
     pub,_:=key.PublicKey.Bytes()
     v,err:=NewVerifier(pub,[]byte("certificate"))
@@ -28,11 +33,13 @@ func TestCoreRequiresSignedTicketAndLiveTransport(t *testing.T){
             ctx,end:=context.WithTimeout(context.Background(),3*time.Second)
             defer end()
             result:=make(chan error,1)
-            go func(){result<-v.Wait(ctx,end,Target{Host:"test",Database:"demo"})}()
+            wait:=v.Wait
+            if scope==SSHScope{wait=v.WaitSSH}
+            go func(){result<-wait(ctx,end,Target{Host:"test",Database:"demo"})}()
             raw,err:=bufio.NewReader(peer).ReadBytes('\n')
             if err!=nil{t.Fatal(err)}
             var ticket Ticket
-            if json.Unmarshal(raw,&ticket)!=nil||ticket.Scope!=ReadScope||ticket.KeyID!=v.id||len(ticket.Challenge)!=64{t.Fatal("incomplete ticket")}
+            if json.Unmarshal(raw,&ticket)!=nil||ticket.Scope!=scope||ticket.KeyID!=v.id||len(ticket.Challenge)!=64{t.Fatal("incomplete ticket")}
             now:=time.Now().Unix()
             q:=Proof{Action:"approve",Ref:hash(raw[:len(raw)-1]),Time:now}
             switch event{

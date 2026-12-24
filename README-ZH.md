@@ -6,17 +6,32 @@
 
 通过原生身份验证，统一管理 SSH 主机、PostgreSQL、MySQL 数据库、远程 AI Agent 与已接入的 Agent CLI 账户。
 
-- **Janus Confidential CLI 不保存任何密码，密码仅安全存放在 macOS 钥匙串中。** 设备配置只包含连接信息。
-- **更安全地管理 Agent CLI 账户。** 密码在 Janus 原生窗口输入，无需在 AI 对话中提供；通过钥匙串保存和授权会话使用，大幅降低凭据泄漏风险。
-- **主连接验证一次，后续会话复用。** 已有主连接时不重复读取密码。
+- **设备列表不保存密码。** Janus 使用系统保护的凭据存储。
+- **更安全地管理 Agent CLI 账户。** 由用户在 Janus 窗口或私密终端输入密码。密码保存在钥匙串中，Agent 通过授权会话访问服务。
+- **macOS 主连接验证一次，后续会话复用。** 已有主连接时不重复读取密码。
 - **停止复用，保留工作。** `disconnect` 不打断已建立的终端会话。
 - **支持 A2X Agent。** 支持所有遵循 [A2X 协议规范](https://github.com/leo1394/A2X)的 Agent。
 
-## 环境要求
+## Ubuntu 快速开始
 
-macOS 14+（Apple Silicon 或 Intel）、系统 OpenSSH，以及可显示密码和身份验证窗口的图形登录会话。
+在 Ubuntu 24.04 的 Linux 安装包目录执行以下命令，将示例换成你的 SSH 账号和主机。
 
-## 安装
+```sh
+bash install.sh
+janus spawn developer@staging.example.com -p 22
+janus devices
+janus connect ID
+```
+
+安装和登记时按提示完成管理员认证。Server 选择手机审批，首次私网配对需在同一 Tailscale 网络启用 HTTPS，确认允许证书公开主机域名后用 Janus Approval 扫码。在提示的证书到期日前运行 `janus approval pair` 更新配对。Desktop 可以选择本机认证。核对主机指纹后，输入并确认 SSH 密码。每次连接单独授权。
+
+使用 `janus approval set ID` 修改授权方式、`janus rotate ID` 更换密码、`janus remove ID` 删除设备及凭据、`janus upgrade` 升级。详见 [Ubuntu 使用与维护](deploy/ssh/README.md)。
+
+## macOS 环境要求
+
+macOS 14+（Apple Silicon 或 Intel）、系统 OpenSSH，以及可用的登录钥匙串。本机身份验证需要能访问对应的系统界面。
+
+## macOS 安装
 
 独立安装器会为 PATH 上检测到的 Agent 注册 Janus skill。通过 Homebrew 安装或后续新增 Agent 后，运行 `janus skill install`。安装器保留已有同名 skill；Janus 注册的入口会读取当前 CLI 的指南，升级后自动生效。
 
@@ -37,13 +52,31 @@ export MANPATH="$HOME/.local/share/man:${MANPATH:-}"
 
 安装器下载并校验匹配的安装包；可通过 `--version X.Y.Z` 指定版本。
 
-## 第一次连接
+## 在远程 Mac Runner 上登记设备
+
+通过自己的交互式终端登录 Runner，使用运行 Janus 的 macOS 账户。确认该账户的登录钥匙串已经解锁。
+
+```sh
+janus spawn --input tty builder@example.com -p 3233
+janus rotate --input tty DEVICE_ID
+janus spawn mysql analyst@db.example.com --input tty --no-client
+janus spawn pg analyst@db.example.com --input tty --no-client
+janus credential --add iam --iam-host iam.example.com --environment test --username USER --input tty
+```
+
+`spawn`、`connect`、`rotate` 和 `credential` 支持 `--input auto|gui|tty`。默认 `auto` 在本机桌面使用窗口，在远程 SSH 会话或无桌面环境使用交互终端。`gui` 指定窗口，`tty` 指定当前前台终端。窗口被取消或输入失败会结束本次操作。
+
+首次 SSH 连接请独立核对 SHA-256 指纹，输入 `yes` 确认。新密码在 180 秒内输入两次，全程不回显。按 Ctrl-C 取消。数据库出现证书或明文警告时，核实后可输入 `once` 或 `remember`，直接回车取消。请勿在录屏、共享、自动化或 Agent 终端中录入密码。Janus 不接受通过参数、环境变量或标准输入管道传入的新密码。
+
+输入方式不改变已保存凭据的审批策略。若后续连接需要本机认证，仍须在 Mac 上操作。要远程审批，请提前为支持的设备配置手机审批。遇到 `KEYCHAIN_LOCKED` 时需先解锁登录钥匙串。网站凭据和双因素验证码仍使用原生窗口。
+
+## macOS 第一次连接
 
 准备可达的 SSH 主机及支持密码登录的账户：
 
 ```sh
 janus spawn builder@example.com -p 3233
-# 在原生窗口确认主机密钥、输入密码。
+# 独立核对主机指纹后确认并输入密码。
 # 退出远端 Shell 后，主连接仍可复用。
 janus devices
 janus rename builder@example.com 'Build Server'
@@ -59,7 +92,7 @@ janus connect 'Build Server'
 
 ### 插件版本
 
-执行 `janus upgrade`，一次确认即可将 Core 和已安装的插件升级到同一稳定版本。未安装的插件不会自动安装，已是目标版本的插件会跳过。非交互环境可用 `janus upgrade --yes`。升级前请先结束配对、审批和授权会话。已完成服务拆分的 Ubuntu 主机使用 `sudo janus upgrade`，同时更新会话服务。
+执行 `janus upgrade`，一次确认即可将 Core 和已安装的插件升级到同一稳定版本。未安装的插件不会自动安装，已是目标版本的插件会跳过。非交互环境可用 `janus upgrade --yes`。升级前请先结束配对、审批和授权会话。Ubuntu 会按需请求管理员授权，同步更新已安装的服务。
 
 如果 Core 已升级但插件更新失败，重新执行同一条命令即可补齐。直接通过 Homebrew 更新 Core 后也可以这样同步插件。用 `janus plugin list` 核对版本。单独的插件命令仍可用于维护。
 
@@ -178,7 +211,7 @@ Agent 设备显示为 `PLATFORM=a2x`，类型由远端服务确认。
 <tr><td><code>disconnect&nbsp;[ID|NAME&nbsp;...]</code></td><td>停止主连接复用，保留活动 session；缺省进入选择器</td></tr>
 <tr><td><code>bridge&nbsp;[ID|NAME]</code></td><td>通过逐行 JSON 为桌面客户端桥接已认证的 A2X/Pi 会话；缺省目标时列出 Agent 设备</td></tr>
 <tr><td><code>remove&nbsp;[ID|NAME&nbsp;...]</code></td><td>缺省时多选设备或账户；拒绝同名歧义及删除被引用账户；删除 MySQL 设备保留账户，删除 PostgreSQL 设备需确认移除其凭据</td></tr>
-<tr><td><code>credential&nbsp;--rotate&nbsp;ID|NAME</code></td><td>通过原生窗口验证并切换 SSH、PostgreSQL 或 MySQL 凭据，保留旧条目</td></tr>
+<tr><td><code>credential&nbsp;--rotate&nbsp;ID|NAME</code></td><td>验证并切换 SSH、PostgreSQL、MySQL 或 IAM 凭据，保留旧条目</td></tr>
 <tr><td><code>credential&nbsp;[--json]</code></td><td>列出账户；--edit 验证并更换密码，--remove 删除未被设备引用的账户</td></tr>
 <tr><td><code>session&nbsp;list|close|revoke</code></td><td>查看或终止受管理的 PostgreSQL 和 MySQL 会话</td></tr>
 <tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>修改设备显示名，忽略大小写判重。SQLite 文件名不变。含空格的旧名称需加引号，新名称可用多个单词。</td></tr>
@@ -239,7 +272,7 @@ janus disconnect pg_test
 
 PostgreSQL 按用户名、主机和端口识别设备，默认名称为 `analyst@db.example.com:5432`。`spawn` 和 `connect` 的 `-d` 只选择本次连接的库。切换库或重命名仍复用设备 ID、钥匙串凭据和 TLS 设置。使用 `janus credential --rotate DEVICE_ID` 轮换凭据。删除最后一个引用该账户的 PostgreSQL 设备时，原生窗口会请求确认删除对应凭据。
 
-`--tls verify` 或 `--ca` 要求严格校验证书。默认 `auto` 先校验，信任证书指纹或在服务端明确拒绝 TLS 后使用明文都需要单独确认。请独立核对指纹。`--tls disabled` 显式选择明文。只在原生窗口输入密码。
+`--tls verify` 或 `--ca` 要求严格校验证书。默认 `auto` 先校验，信任证书指纹或在服务端明确拒绝 TLS 后使用明文都需要单独确认。请独立核对指纹。`--tls disabled` 显式选择明文。
 
 每次执行一条以 `;` 结尾的 SQL。`\?` 查看帮助，`\l` 列库，`\dn` 列 Schema，`\dt` 列表，`\dv` 列视图，`\d public.orders` 查看列，`\du` 列角色，`\x` 切换纵向显示，`\q` 退出。事务结束后可用 `\c 库名` 切换到该设备上有权访问的数据库，无需另行登记，失败保留原会话。最多显示 1,000 行或 1 MiB 数据。
 
@@ -258,7 +291,7 @@ janus session close SESSION_ID
 
 MySQL 省略 `-d` 时不选择默认库。进入后可执行 `SHOW DATABASES;` 和 `USE orders;`，切库只改变当前会话。
 
-密码仅在原生窗口输入并保存在钥匙串。新设备默认使用 `--tls auto`，先按系统信任验证证书和地址。
+密码保存在登录钥匙串中。新设备默认使用 `--tls auto`，先按系统信任验证证书和地址。
 
 - 私有证书或地址不匹配时，请通过独立渠道与管理员核对 SHA-256 指纹。选择“仅本次信任”或“信任并记住”后，连接仍会加密。证书变更需重新确认，过期证书不能获准使用。
 - 仅当服务器未声明支持 TLS 且没有固定指纹时，Janus 才会询问是否允许明文。明文可能暴露凭据和数据。取消或超时会终止连接。
@@ -272,7 +305,7 @@ MySQL 省略 `-d` 时不选择默认库。进入后可执行 `SHOW DATABASES;` �
 
 ## Agent CLI 账户
 
-使用兼容 Janus 登录接口的 CLI 身份与访问管理（IAM）系统。请把示例主机、环境和用户名换成实际值，并在原生窗口中核对目标。
+使用兼容 Janus 登录接口的 CLI 身份与访问管理（IAM）系统。请把示例主机、环境和用户名换成实际值，并在输入密码前核对目标。
 
 ```sh
 janus credential --add iam --iam-host iam.example.com --environment test --username USER --json
@@ -280,7 +313,7 @@ janus credential --add iam --iam-host iam.example.com --environment test --usern
 
 将返回的 `resourceID` 交给已接入 Janus 的 CLI。它通过 `janus session serve` 请求原生授权、检查身份和撤销会话。密码保存在钥匙串，令牌由 Janus 持有。业务 API 需要单独接入。
 
-从 0.2.11 或更早版本升级后，如果旧账户返回 `credential_rotation_required`，请先运行 `janus credential` 核对主机，再执行 `janus credential --rotate ACCOUNT_ID`，在原生窗口重新验证。账户 ID 保持不变。
+从 0.2.11 或更早版本升级后，如果旧账户返回 `credential_rotation_required`，请先运行 `janus credential` 核对主机，再执行 `janus credential --rotate ACCOUNT_ID`，重新验证。账户 ID 保持不变。
 
 接入方式见 [Agent CLI 对接规范](docs/cli-integration-ZH.md)。
 

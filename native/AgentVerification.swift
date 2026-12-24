@@ -148,18 +148,21 @@ final class AgentVerificationDialog: NSObject {
             view.isSelectable = false
             content.addSubview(view)
         }
-        let janus = NSImageView(frame: NSRect(x: 62, y: 260, width: 48, height: 48))
+        let agent = AgentBrandImageView(frame: .zero)
+        agent.kind = kind
+        let size = agent.image?.size ?? .zero
+        let width = size.height > 0 ? min(132, max(48, 48 * size.width / size.height)) : 48
+        let start = content.bounds.midX - (48 + 16 + 24 + 16 + width) / 2
+        let janus = NSImageView(frame: NSRect(x: start, y: 260, width: 48, height: 48))
         janus.image = agentVerificationIcon("janus")
         janus.imageScaling = .scaleProportionallyUpOrDown
         janus.setAccessibilityLabel("Janus Confidential")
         content.addSubview(janus)
-        let arrow = NSImageView(frame: NSRect(x: 126, y: 274, width: 24, height: 20))
+        let arrow = NSImageView(frame: NSRect(x: janus.frame.maxX + 16, y: 274, width: 24, height: 20))
         arrow.image = NSImage(systemSymbolName: "arrow.right", accessibilityDescription: chinese ? "验证" : "Verifies")
         arrow.contentTintColor = .secondaryLabelColor
         content.addSubview(arrow)
-        let agent = AgentBrandImageView(frame: NSRect(x: 166, y: 260, width: 132, height: 48))
-        agent.imageScaling = .scaleProportionallyUpOrDown
-        agent.kind = kind
+        agent.frame = NSRect(x: arrow.frame.maxX + 16, y: 260, width: width, height: 48)
         agent.setAccessibilityLabel(agentDisplayName(kind, chinese: chinese))
         content.addSubview(agent)
         label(window.title, y: 218, height: 26, font: .systemFont(ofSize: 18, weight: .semibold))

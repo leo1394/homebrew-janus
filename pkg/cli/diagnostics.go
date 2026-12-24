@@ -11,6 +11,7 @@ import (
     "strings"
     "unicode"
 
+    "github.com/leo1394/homebrew-janus/internal/credentialinput"
     "github.com/leo1394/homebrew-janus/internal/terminal"
     "github.com/spf13/cobra"
 )
@@ -61,6 +62,12 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
     help:=path+" --help"
     d:=failureDiagnostic{title:"Command failed: "+path+".",details:[]string{text}}
     set:=func(title,stage string,actions ...string)failureDiagnostic{d.title=title;d.stage=stage;d.actions=actions;return d}
+    if errors.Is(err,credentialinput.ErrUnavailable)||strings.Contains(text,"[TERMINAL_INPUT]"){
+        return set("Password entry did not complete.","Credential input","Use a private foreground terminal with --input tty, or choose --input gui on a desktop.","Enter the password twice at the prompts. Keep it out of commands and chat.")
+    }
+    if strings.Contains(text,"[KEYCHAIN_LOCKED]"){
+        return set("The login Keychain is locked.","Credential storage","Unlock the login Keychain for the account running Janus on the Mac, then retry.")
+    }
     if errors.Is(err,errApprovalAddress)||errors.Is(err,errApprovalService){
         return set("Approval policy unchanged.","Remote approval notification address",
             "Check the running service with janus approval transport show.",

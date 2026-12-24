@@ -117,6 +117,11 @@ func TestWatchPendingAndDisconnect(t *testing.T){
 }
 
 func TestForwardLeaseApprovalAndRevocation(t *testing.T){
+    t.Run("mysql",func(t *testing.T){testForwardLease(t,api.ReadScope)})
+    t.Run("ssh",func(t *testing.T){testForwardLease(t,api.SSHScope)})
+}
+
+func testForwardLease(t *testing.T,scope string){
     key,_:=ecdsa.GenerateKey(elliptic.P256(),rand.Reader)
     pub,_:=key.PublicKey.Bytes()
     g,err:=New(pub,[]byte("certificate"))
@@ -135,9 +140,9 @@ func TestForwardLeaseApprovalAndRevocation(t *testing.T){
     c,plugin:=net.Pipe()
     defer c.Close()
     c.SetDeadline(time.Now().Add(3*time.Second))
-    go g.ForwardLease(plugin,"fixture")
+    if scope==api.SSHScope{go g.ForwardSSH(plugin,"fixture")}else{go g.ForwardLease(plugin,"fixture")}
     raw,_:=json.Marshal(Ticket{Target:Target{Host:"fixture",Database:"sample"},HostPin:g.pin,KeyID:g.keyID,
-        Challenge:digest([]byte("test")),Expires:time.Now().Unix()+60,Scope:api.ReadScope})
+        Challenge:digest([]byte("test")),Expires:time.Now().Unix()+60,Scope:scope})
     if _,err=c.Write(append(raw,'\n'));err!=nil{t.Fatal(err)}
     deadline:=time.Now().Add(time.Second)
     for{

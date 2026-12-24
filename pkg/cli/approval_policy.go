@@ -180,3 +180,34 @@ func configureApproval(parent *cobra.Command,s store.Store,ssh janus.SSHRuntime,
         parent.AddCommand(sub)
     }
 }
+
+func configureLinuxApproval(parent *cobra.Command,s store.Store,manager managedSSH){
+    for _,op:=range []string{"show","set","policy"}{
+        var mode string
+        var asJSON bool
+        sub:=&cobra.Command{Use:op+" [ID|NAME]",Short:"View or change SSH connection approval.",Args:cobra.MaximumNArgs(1),RunE:func(cmd *cobra.Command,args []string)error{
+            rows,err:=s.List();if err!=nil{return err}
+            var devices []janus.Profile
+            for _,p:=range rows{if p.DevicePlatform()=="terminal"&&p.DeviceType()=="ssh"{devices=append(devices,p)}}
+            var p janus.Profile
+            if len(args)==1{p,err=resolve(devices,args[0])}else{p,err=pickSavedDevice(cmd,devices,"Select SSH device")}
+            if err!=nil{return err}
+            if op=="set"||cmd.Flags().Changed("mode"){
+                if mode==""{
+                    mode,err=chooseApproval(cmd,"SSH approval",[]selector.Candidate{{Name:"Phone",Path:"remote"},{Name:"Desktop",Path:"local"},{Name:"Both",Path:"both"},{Name:"Either",Path:"either"}})
+                    if err!=nil{return err}
+                }
+                if !validApproval(mode,0){return errors.New("choose remote, local, both or either")}
+                if err=manager.ManageSSH(cmd.Context(),p,"policy",mode);err!=nil{return err}
+            }
+            current,err:=manager.ManagedPolicy(cmd.Context(),p);if err!=nil{return err}
+            if current==""||mode!=""&&mode!=current{return errors.New("SSH policy not confirmed")}
+            if asJSON{return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"id":displayID(p.ID),"name":p.Name,"mode":current})}
+            fmt.Fprintf(cmd.OutOrStdout(),"Device    %s (%s)\nApproval  %s\n",p.Name,displayID(p.ID),current)
+            return nil
+        }}
+        sub.Flags().BoolVar(&asJSON,"json",false,"Print verified settings as JSON")
+        if op!="show"{sub.Flags().StringVar(&mode,"mode","","remote, local, both or either")}
+        parent.AddCommand(sub)
+    }
+}

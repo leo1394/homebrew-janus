@@ -4,6 +4,7 @@ import (
     "context"
     "errors"
     "os/exec"
+    "time"
     "strings"
     "testing"
 
@@ -36,9 +37,31 @@ func TestCredentialFailureClassification(t *testing.T){
         {context.DeadlineExceeded,nil,nil,"","APPROVAL_TIMEOUT"},
         {nil,nil,cancelled,"","APPROVAL_NOT_COMPLETED"},
         {nil,nil,errors.New("private error"),"JANUS_CREDENTIAL_ERROR caller_validation -67050","CALLER_VALIDATION_FAILED"},
+        {nil,nil,errors.New("private error"),"JANUS_CREDENTIAL_ERROR terminal_input","TERMINAL_INPUT"},
+        {nil,nil,errors.New("private error"),"JANUS_CREDENTIAL_ERROR keychain_locked","KEYCHAIN_LOCKED"},
         {nil,nil,errors.New("private error"),"JANUS_CREDENTIAL_ERROR item_delete -25293","KEYCHAIN_DELETE_FAILED"},
         {nil,nil,errors.New("private error"),"private stderr username password","NATIVE_CREDENTIAL_FAILED"},
     }
     for _,c:=range cases{got:=credentialOperationError(c.ctx,c.read,c.wait,c.diagnostic).Error();if !strings.Contains(got,c.want)||strings.Contains(got,"private"){t.Fatal("unsafe or unclassified native failure",got)}}
     var d credentialDiagnostic;payload:=[]byte(strings.Repeat("x",5000));if n,err:=d.Write(payload);err!=nil||n!=len(payload)||d.Len()!=4096{t.Fatal("diagnostic not bounded")}
+}
+
+func TestTerminalEnrollmentAcknowledgesOnlyVerifiedLogin(t *testing.T){
+    for _,ok:=range []bool{false,true}{
+        ctx,cancel:=context.WithTimeout(context.Background(),3*time.Second)
+        // A fixture replaces the signed helper and expects exactly one
+        // positive decision on fd 3 or EOF on failure.
+        cmd:=exec.CommandContext(ctx,"/bin/sh","-c","printf fixture; exec 1>&-; value=$(od -An -tu1 <&3); test \"$value\" -eq 1")
+        rejected:=errors.New("rejected by fixture")
+        called:=false
+        secret,err:=runCredentialHelper(ctx,cancel,cmd,"enroll",true,func(b []byte)error{
+            called=true
+            if string(b)!="fixture"{t.Fatal("wrong candidate")}
+            if ok{return nil}
+            return rejected
+        })
+        cancel()
+        if !called||cmd.ProcessState==nil||cmd.ProcessState.Success()!=ok{t.Fatal("unexpected enrollment decision",ok,err)}
+        if ok&&(err!=nil||len(secret)==0)||!ok&&(err!=rejected||len(secret)!=0){t.Fatal("unexpected result",ok,err)}
+    }
 }

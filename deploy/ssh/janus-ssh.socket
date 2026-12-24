@@ -1,0 +1,11 @@
+[Unit]
+Description=Janus authorized SSH terminal socket
+
+[Socket]
+ListenStream=/run/janus-ssh.sock
+SocketUser=root
+SocketMode=0666
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,22 @@
+[Unit]
+Description=Janus SSH credential manager
+Requires=janus-ssh.socket
+After=janus-ssh.socket network-online.target
+
+[Service]
+User=janus-ssh
+Group=janus-ssh
+ExecStart=/usr/local/bin/janus __ssh-serve
+LoadCredential=devices:/etc/janus-ssh/devices.json
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=

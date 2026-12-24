@@ -91,7 +91,7 @@ func Command(plugins ...Plugin)*cobra.Command{
 }
 func command(d dependencies)*cobra.Command{
     var yes bool
-    cmd:=&cobra.Command{Use:"upgrade",Short:"Upgrade Janus Core and all installed plugins together.",Long:"Check GitHub's latest stable release over HTTPS. One confirmation (or --yes) covers Core and installed plugins. Missing plugins are never installed. Rerun to finish pending plugins even when Core is current. Finish active approval sessions first. On provisioned Ubuntu hosts, use sudo janus upgrade to update the CLI and session service. Homebrew installations refresh only the owning tap when its Janus Formula is behind. Standalone installs use the checksum-verified target release and update helpers, manuals and completions together. Manually installed PREFIX/bin/janus binaries can initialize installer metadata after confirmation. Source builds require a manual rebuild. No implicit downgrade; non-interactive input never approves an update.",Args:cobra.NoArgs,Example:"  janus upgrade\n  janus upgrade --yes"}
+    cmd:=&cobra.Command{Use:"upgrade",Short:"Upgrade Janus Core and all installed plugins together.",Long:"Check GitHub's latest stable release over HTTPS. One confirmation (or --yes) covers Core and installed plugins. Missing plugins are never installed. Rerun to finish pending plugins even when Core is current. Finish active approval sessions first. On Ubuntu, Janus requests administrator authorization to update installed services. Homebrew installations refresh only the owning tap when its Janus Formula is behind. Standalone installs use the checksum-verified target release and update helpers, manuals and completions together. Manually installed PREFIX/bin/janus binaries can initialize installer metadata after confirmation. Source builds require a manual rebuild. No implicit downgrade; non-interactive input never approves an update.",Args:cobra.NoArgs,Example:"  janus upgrade\n  janus upgrade --yes"}
     cmd.Flags().BoolVar(&yes,"yes",false,"Approve an available upgrade without an interactive prompt")
     cmd.RunE=func(cmd *cobra.Command,args []string)error{
         data,next,err:=latest(cmd.Context(),d.fetch);if err!=nil{return err}
@@ -130,7 +130,7 @@ func describeCore(cmd *cobra.Command,d dependencies,destination target,next stri
         if err:=checkFormula(cmd.Context(),destination,next,d.output,cmd.OutOrStdout());err!=nil{return err}
     }
     fmt.Fprintf(cmd.OutOrStdout(),"v%s is out! You're currently on v%s.\n",next,d.version)
-    if destination.ubuntu{fmt.Fprintf(cmd.OutOrStdout(),"Method: Ubuntu (CLI and janus-approval-core), target v%s\n",next);return nil}
+    if destination.ubuntu{fmt.Fprintf(cmd.OutOrStdout(),"Method: Ubuntu (Janus and installed services), target v%s\n",next);return nil}
     if destination.brew!=""{fmt.Fprintf(cmd.OutOrStdout(),"Method: Homebrew (%s), target v%s\n",destination.formula,next)}else{fmt.Fprintf(cmd.OutOrStdout(),"Method: standalone (%s), target v%s\n",destination.prefix,next);if destination.adopt{fmt.Fprintln(cmd.OutOrStdout(),"Initialize standalone installation metadata at this prefix.")}}
     return nil
 }

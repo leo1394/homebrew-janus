@@ -3,6 +3,8 @@
 package approvalapi
 
 import (
+    "bufio"
+    "bytes"
     "context"
     "crypto/ecdsa"
     "crypto/elliptic"
@@ -20,6 +22,7 @@ import (
 
 const Protocol = 1
 const Socket = "/run/janus-approval/dispatch.sock"
+const SSHScope = "允许完整 SSH 交互终端访问"
 const ReadScope = "MySQL read only · sql.query + sql.inspect · single database · idle 15 min · max 30 min"
 
 type Target struct {
@@ -77,6 +80,14 @@ func(v *Verifier)approved(raw []byte,q Proof,now,expiry int64)bool{
 // A new nonce belongs to this live connection. The plugin must keep its end
 // open until revocation. EOF, shutdown or an unexpected byte cancels the lease.
 func(v *Verifier)Wait(ctx context.Context,cancel context.CancelFunc,t Target)error{
+    return v.wait(ctx,cancel,t,ReadScope)
+}
+
+func(v *Verifier)WaitSSH(ctx context.Context,cancel context.CancelFunc,t Target)error{
+    return v.wait(ctx,cancel,t,SSHScope)
+}
+
+func(v *Verifier)wait(ctx context.Context,cancel context.CancelFunc,t Target,scope string)error{
     denied:=errors.New("approval_denied")
     c,err:=v.dial(ctx)
     if err!=nil{return denied}
@@ -86,14 +97,17 @@ func(v *Verifier)Wait(ctx context.Context,cancel context.CancelFunc,t Target)err
     var nonce [32]byte
     rand.Read(nonce[:])
     expires:=time.Now().Unix()+120
-    raw,err:=json.Marshal(Ticket{t,v.pin,v.id,hex.EncodeToString(nonce[:]),expires,ReadScope})
+    raw,err:=json.Marshal(Ticket{t,v.pin,v.id,hex.EncodeToString(nonce[:]),expires,scope})
     if err!=nil||len(raw)>4096{return denied}
     c.SetDeadline(time.Unix(expires,0))
     if _,err=c.Write(append(raw,'\n'));err!=nil{return denied}
     var q Proof
-    dec:=json.NewDecoder(io.LimitReader(c,2048))
+    reader:=bufio.NewReaderSize(c,2048)
+    line,err:=reader.ReadSlice('\n')
+    if err!=nil||reader.Buffered()!=0{return denied}
+    dec:=json.NewDecoder(bytes.NewReader(line))
     dec.DisallowUnknownFields()
-    if dec.Decode(&q)!=nil||!v.approved(raw,q,time.Now().Unix(),expires)||ctx.Err()!=nil{return denied}
+    if dec.Decode(&q)!=nil||dec.Decode(new(any))!=io.EOF||!v.approved(raw,q,time.Now().Unix(),expires)||ctx.Err()!=nil{return denied}
     accepted=true
     c.SetDeadline(time.Now().Add(30*time.Minute))
     go func(){

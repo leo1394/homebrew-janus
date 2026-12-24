@@ -11,8 +11,9 @@ require (
     github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
     github.com/spf13/cobra v1.8.0
     github.com/tetratelabs/wazero v1.8.2
-    golang.org/x/sys v0.29.0
-    golang.org/x/term v0.28.0
+    golang.org/x/crypto v0.62.0
+    golang.org/x/sys v0.51.0
+    golang.org/x/term v0.49.0
 )
 
 require (
@@ -23,6 +24,6 @@ require (
     github.com/jackc/puddle/v2 v2.2.3 // indirect
     github.com/ncruces/julianday v1.0.0 // indirect
     github.com/spf13/pflag v1.0.5 // indirect
-    golang.org/x/sync v0.22.0 // indirect
-    golang.org/x/text v0.41.0 // indirect
+    golang.org/x/sync v0.25.0 // indirect
+    golang.org/x/text v0.45.0 // indirect
 )

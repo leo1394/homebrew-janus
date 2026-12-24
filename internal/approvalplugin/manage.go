@@ -217,6 +217,8 @@ func Manage(cmd *cobra.Command,action string,guard func()error)error{
         }else if exec.Command("/usr/bin/systemctl","is-active","--quiet","janus-approval.socket").Run()==nil||
             exec.Command("/usr/bin/systemctl","is-enabled","--quiet","janus-approval.socket").Run()==nil{
             return errors.New("the Ubuntu session service requires approval; retire its socket and Core service first")
+        }else if data,e:=os.ReadFile("/etc/systemd/system/janus-ssh.service.d/devices.conf");e!=nil&&!os.IsNotExist(e)||bytes.Contains(data,[]byte("LoadCredential=trusted-phone:")){
+            return errors.New("check Janus SSH phone approval dependencies before removing remote-approval")
         }
         if err=h.stop();err!=nil{return err}
         if err=os.Remove(path);err!=nil{return err}

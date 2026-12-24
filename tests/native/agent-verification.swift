@@ -81,3 +81,10 @@ for kind in ["codex", "kimi", "kimi-cli", "opencode"] {
 assert(agentVerificationIcon("codex").tiffRepresentation == agentVerificationIcon("chatgpt").tiffRepresentation)
 assert(agentVerificationIcon("codex", dark: true).tiffRepresentation == agentVerificationIcon("chatgpt", dark: true).tiffRepresentation)
 print("Official theme variants and Codex ChatGPT mapping: PASS")
+
+let (codexDialog, _) = makeAgentVerificationDialog(target: "example", kind: "codex", chinese: true)
+let content = codexDialog.window.contentView!
+let icons = content.subviews.compactMap { $0 as? NSImageView }
+assert(icons.count == 3)
+assert(icons[1].frame.midX == content.bounds.midX)
+assert(icons[1].frame.midX == (icons[0].frame.midX + icons[2].frame.midX) / 2)

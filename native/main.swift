@@ -26,6 +26,30 @@ func loginKeychain() throws -> SecKeychain {
     guard let keychain else { throw NSError(domain: "Janus", code: 1) }
     return keychain
 }
+// A terminal request must never trigger an implicit Keychain unlock dialog.
+func credentialKeychain(terminal: Bool) throws -> SecKeychain {
+    if !terminal { return try loginKeychain() }
+    try setKeychainInteraction(false)
+    let keychain = try loginKeychain()
+    var status = SecKeychainStatus()
+    try checked(SecKeychainGetStatus(keychain, &status))
+    guard status & kSecUnlockStateStatus != 0 else {
+        if CommandLine.arguments.last == "--database-credential" { fputs("JANUS_CREDENTIAL_ERROR keychain_locked\n", stderr) }
+        fail("login Keychain is locked. Unlock it on the Mac before retrying. [KEYCHAIN_LOCKED]")
+    }
+    return keychain
+}
+
+func credentialInputFailure(_ error: CredentialInputError) -> Never {
+    if CommandLine.arguments.last == "--database-credential" { fputs("JANUS_CREDENTIAL_ERROR terminal_input\n", stderr) }
+    switch error {
+    case .mismatch: fail("passwords did not match; nothing saved")
+    case .timeout: fail("terminal input timed out; nothing saved")
+    case .unavailable: fail("credential entry requires a private foreground terminal or --input gui on a desktop")
+    case .invalid: fail("invalid or oversized terminal input")
+    case .cancelled: fail("terminal input cancelled")
+    }
+}
 func item(_ keychain: SecKeychain, _ service: String, _ user: String) throws -> SecKeychainItem? {
     trace("keychain_find_start")
     defer { trace("keychain_find_complete") }
@@ -198,6 +222,37 @@ if deleting {
     do { let keychain = try loginKeychain(); for key in [service, previousService, legacyService] { if let value = try item(keychain, key, user) { try checked(SecKeychainItemDelete(value)) } }; exit(0) }
     catch { fail("could not delete Keychain item") }
 }
+// A failed first login must not leave a wrong password at the live service.
+// Only the signed CLI can finish this one random, endpoint-bound candidate.
+let inputMode = env["JANUS_SSH_INPUT"] ?? "gui"
+let trial = env["JANUS_SSH_TRIAL"] ?? ""
+guard trial.isEmpty || trial.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { fail("invalid enrollment request") }
+let trialService = currentCredentialPrefix + "trial:" + trial + ":" + credentialSuffix
+if args.count == 2 && ["--commit-ssh", "--discard-ssh"].contains(args[1]) {
+    do {
+        let caller = getppid()
+        _ = try checkedMigrationParent(caller, migrationTeam(currentHelperIdentifier), expectedIdentifier: "com.janus.ai.confidential.cli")
+        guard inputMode == "tty", !trial.isEmpty else { fail("invalid enrollment request") }
+        let keychain = try credentialKeychain(terminal: true)
+        guard let candidate = try item(keychain, trialService, user) else { exit(0) }
+        guard getppid() == caller else { exit(1) }
+        if args[1] == "--discard-ssh" {
+            try checked(SecKeychainItemDelete(candidate))
+        } else {
+            // Rename the item in place, retaining its ACL. Duplicate service
+            // names fail instead of replacing another concurrent enrollment.
+            try service.withCString { name in
+                // kSecServiceItemAttr ('svce') is not imported into Swift.
+                var attr = SecKeychainAttribute(tag: 0x73766365, length: UInt32(service.utf8.count), data: UnsafeMutableRawPointer(mutating: name))
+                try withUnsafeMutablePointer(to: &attr) { pointer in
+                    var attrs = SecKeychainAttributeList(count: 1, attr: pointer)
+                    try checked(SecKeychainItemModifyAttributesAndData(candidate, &attrs, 0, nil))
+                }
+            }
+        }
+        exit(0)
+    } catch { fail("could not finalize SSH Keychain enrollment") }
+}
 guard args.count == 2 else { fail("missing SSH prompt") }
 let parent = getppid()
 var parentPath = [CChar](repeating: 0, count: 4096)
@@ -205,11 +260,16 @@ let count = parentPath.withUnsafeMutableBytes { janus_proc_pidpath(parent, $0.ba
 guard count > 0, String(cString: parentPath) == "/usr/bin/ssh" else { fail("credential consumer must be system SSH") }
 var output = stat()
 guard fstat(STDOUT_FILENO, &output) == 0, output.st_mode & S_IFMT == S_IFIFO else { fail("credential output must be an SSH pipe") }
-trace("application_init_start")
-let app = NSApplication.shared
-installDialogEditingMenu()
-app.setActivationPolicy(.accessory)
-trace("application_init_complete")
+let terminalInput = inputMode == "tty"
+if terminalInput {
+    guard !trial.isEmpty, sshStartedByJanus(parent) else { fail("terminal entry requires signed Janus") }
+} else if inputMode == "gui" {
+    trace("application_init_start")
+    let app = NSApplication.shared
+    installDialogEditingMenu()
+    app.setActivationPolicy(.accessory)
+    trace("application_init_complete")
+}
 let prompt = args[1]
 let deviceLabel = sshDeviceLabel(env, trusted: env["JANUS_SSH_DEVICE_NAME"] != nil && sshStartedByJanus(parent))
 let sshBinding = "\(user)@\(host):\(port)"
@@ -227,6 +287,16 @@ func alert(_ title: String, _ detail: String) -> NSAlert {
 }
 // OpenSSH asks for host-key consent before any password request.
 if prompt.contains("Are you sure you want to continue connecting") {
+    if terminalInput {
+        guard prompt.contains("fingerprint"), prompt.contains("SHA256:") else { fail("missing SHA256 host key fingerprint") }
+        do {
+            _ = try CredentialTerminal(parent: parent).choice(sshDetails + localized("\nVerify the SSH fingerprint independently.\n", "\n请通过可信渠道核对 SSH 主机指纹。\n") + prompt, allowed: ["yes"])
+            guard sshStartedByJanus(parent) else { exit(1) }
+            print("yes"); exit(0)
+        } catch let error as CredentialInputError { credentialInputFailure(error) }
+        catch { exit(1) }
+    }
+    guard inputMode == "gui" else { credentialInputFailure(.unavailable) }
     let dialog = alert(localized("Trust SSH host key?", "信任此 SSH 主机密钥？"), (deviceLabel.map { $0 + "\n" } ?? "") + prompt)
     trace("hostkey_dialog_presenting")
     guard dialog.runModal() == .alertFirstButtonReturn, getppid() == parent else { exit(1) }
@@ -236,7 +306,7 @@ guard prompt.lowercased().contains("password:") else { fail("unsupported SSH cha
 var credentialStage = "keychain_lookup"
 do {
     trace("keychain_lookup")
-    let keychain = try loginKeychain()
+    let keychain = try credentialKeychain(terminal: inputMode != "gui")
     if credentialNamespace.isEmpty && recoverySlot.isEmpty, try item(keychain, service, user) == nil, try item(keychain, previousService, user) != nil {
         credentialStage = "identity_migration"
         try migratePreviousIdentity(host: host, user: user, port: port)
@@ -323,6 +393,7 @@ do {
         let failure = error as NSError
         guard canEnrollSeparateCredential(hasOwnItem: ownItem != nil, stage: credentialStage, domain: failure.domain, code: failure.code),
               getppid() == parent else { throw error }
+        guard inputMode == "gui" else { fail("legacy credential requires explicit recovery with janus rotate") }
         trace("legacy_credential_recovery_required")
         let recovery = alert(localized("Janus Confidential CLI - Saved credential unavailable", "Janus Confidential CLI - 旧凭据无法使用"),
             localized("macOS denied access to the old credential. Re-enter the SSH password to save a separate Janus Confidential CLI credential. The old password will not be overwritten or deleted.", "macOS 拒绝访问旧凭据。可重新输入 SSH 密码，保存为独立的 Janus Confidential CLI 凭据。旧密码将保留，不会删除或覆盖。"))
@@ -331,40 +402,47 @@ do {
       }
     }
     trace("saved_credential_absent")
-    let dialog = alert(localized("Janus Confidential CLI - Save confidentially", "Janus Confidential CLI - 安全保存"), sshDetails + "\n" + localized("Password saved in macOS Keychain.", "密码仅保存到 macOS 钥匙串。"))
-    if !recoverySlot.isEmpty {
-        dialog.messageText = localized("Janus Confidential CLI - Recover SSH credential", "Janus Confidential CLI - 恢复 SSH 凭据")
-        dialog.informativeText = sshDetails + "\n" + localized("Save a separate credential. The old item is retained. Janus switches only after SSH authentication succeeds.", "保存独立凭据，保留旧条目。仅在 SSH 认证成功后切换。")
+    var secret: Data
+    if terminalInput {
+        secret = try CredentialTerminal(parent: parent).password("SSH · " + sshDetails + localized("\nVerify the SSH login before selecting the new Keychain item.", "\nSSH 登录验证成功后才会启用新的钥匙串凭据。"))
+        guard sshStartedByJanus(parent) else { exit(1) }
+    } else {
+        guard inputMode == "gui" else { credentialInputFailure(.unavailable) }
+        let dialog = alert(localized("Janus Confidential CLI - Save confidentially", "Janus Confidential CLI - 安全保存"), sshDetails + "\n" + localized("Password saved in macOS Keychain.", "密码仅保存到 macOS 钥匙串。"))
+        if !recoverySlot.isEmpty {
+            dialog.messageText = localized("Janus Confidential CLI - Recover SSH credential", "Janus Confidential CLI - 恢复 SSH 凭据")
+            dialog.informativeText = sshDetails + "\n" + localized("Save a separate credential. The old item is retained. Janus switches only after SSH authentication succeeds.", "保存独立凭据，保留旧条目。仅在 SSH 认证成功后切换。")
+        }
+        dialog.window.title = dialog.messageText
+        let saveButton = dialog.buttons[0]
+        saveButton.title = localized("Save", "保存")
+        saveButton.keyEquivalent = "\r"
+        saveButton.bezelColor = .systemBlue
+        saveButton.contentTintColor = .white
+        dialog.window.defaultButtonCell = saveButton.cell as? NSButtonCell
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.placeholderString = localized("Enter password", "密码")
+        dialog.accessoryView = field
+        dialog.window.initialFirstResponder = field
+        trace("password_dialog_presenting")
+        // Our own window is observable; the authentication system window is not.
+        let observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: dialog.window, queue: .main) { _ in if dialog.window.isVisible { trace("password_dialog_visible") } }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let deadline = Date(timeIntervalSinceNow: 180)
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
+            if getppid() != parent || Date() > deadline { field.stringValue = ""; NSApp.abortModal(); dialog.window.orderOut(nil) }
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        guard dialog.runModal() == .alertFirstButtonReturn, getppid() == parent else { field.stringValue = ""; exit(1) }
+        secret = Data(field.stringValue.utf8)
+        field.stringValue = ""
     }
-    dialog.window.title = dialog.messageText
-    let saveButton = dialog.buttons[0]
-    saveButton.title = localized("Save", "保存")
-    saveButton.keyEquivalent = "\r"
-    saveButton.bezelColor = .systemBlue
-    saveButton.contentTintColor = .white
-    dialog.window.defaultButtonCell = saveButton.cell as? NSButtonCell
-    let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-    field.placeholderString = localized("Enter password", "密码")
-    dialog.accessoryView = field
-    dialog.window.initialFirstResponder = field
-    trace("password_dialog_presenting")
-    // Our own window is observable; the authentication system window is not.
-    let observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: dialog.window, queue: .main) { _ in if dialog.window.isVisible { trace("password_dialog_visible") } }
-    defer { NotificationCenter.default.removeObserver(observer) }
-    let deadline = Date(timeIntervalSinceNow: 180)
-    let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
-        if getppid() != parent || Date() > deadline { field.stringValue = ""; NSApp.abortModal(); dialog.window.orderOut(nil) }
-    }
-    RunLoop.main.add(timer, forMode: .modalPanel)
-    defer { timer.invalidate() }
-    guard dialog.runModal() == .alertFirstButtonReturn, getppid() == parent else { field.stringValue = ""; exit(1) }
-    var secret = Data(field.stringValue.utf8)
-    field.stringValue = ""
     defer { secret.resetBytes(in: 0..<secret.count) }
     guard !secret.isEmpty, secret.count <= 16384, !secret.contains(0), !secret.contains(10), !secret.contains(13) else { fail("invalid password") }
     credentialStage = "credential_save"
     let attributes: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service, kSecAttrAccount as String: user,
+        kSecAttrService as String: terminalInput ? trialService : service, kSecAttrAccount as String: user,
         kSecAttrLabel as String: label, kSecValueData as String: secret,
         kSecAttrAccess as String: try makeAccess(), kSecUseKeychain as String: keychain]
     trace("credential_save_start")
@@ -373,7 +451,8 @@ do {
     trace("credential_delivery_start")
         FileHandle.standardOutput.write(secret)
     FileHandle.standardOutput.write(Data([10]))
-} catch {
+} catch let error as CredentialInputError { credentialInputFailure(error) }
+catch {
     let failure = error as NSError
     let detail: String
     if failure.domain == NSOSStatusErrorDomain {

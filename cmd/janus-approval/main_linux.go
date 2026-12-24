@@ -111,7 +111,13 @@ func main(){
         uid,verified:=peer(c)
         if verified&&uid==0{api.Dispatch(dir,c,hub.PairTerminal);continue}
         gate:=hub.Gate()
-        if !verified||uid!=uint32(core)||gate==nil{c.Close();continue}
+        if !verified||gate==nil{c.Close();continue}
+        if uint64(uid)!=core{
+            a,e:=user.Lookup("janus-ssh")
+            if e!=nil||uid==uint32(os.Getuid())||a.Uid!=strconv.FormatUint(uint64(uid),10){c.Close();continue}
+            api.Dispatch(dir,c,func(c net.Conn){gate.ForwardSSH(c,cfg.Host)})
+            continue
+        }
         api.Dispatch(dir,c,func(c net.Conn){gate.ForwardLease(c,cfg.Host)})
     }
 }

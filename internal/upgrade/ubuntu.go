@@ -28,7 +28,13 @@ const ubuntuCore="/usr/local/libexec/janus-approval-core"
 func ubuntuTarget(path string)(target,error){
     if path!=ubuntuCLI{return target{},errors.New("unsupported Ubuntu installation; expected provisioned /usr/local/bin/janus")}
     if os.Geteuid()!=0{return target{},errors.New("run sudo janus upgrade on Ubuntu")}
-    for _,p:=range []string{"/usr","/usr/local","/usr/local/bin","/usr/local/libexec",ubuntuCLI,ubuntuCore,"/etc/systemd/system/janus-approval-core.service","/etc/systemd/system/janus-approval.socket"}{
+    paths:=[]string{"/usr","/usr/local","/usr/local/bin","/usr/local/libexec",ubuntuCLI}
+    if _,e:=os.Lstat(ubuntuCore);!os.IsNotExist(e){
+        paths=append(paths,ubuntuCore,"/etc/systemd/system/janus-approval-core.service","/etc/systemd/system/janus-approval.socket")
+    }else{
+        paths=append(paths,"/etc/janus-ssh/devices.json","/etc/systemd/system/janus-ssh.service","/etc/systemd/system/janus-ssh.socket")
+    }
+    for _,p:=range paths{
         st,err:=os.Lstat(p)
         if err!=nil{return target{},fmt.Errorf("check provisioned Ubuntu installation: %w",err)}
         dir:=p=="/usr"||p=="/usr/local"||p=="/usr/local/bin"||p=="/usr/local/libexec"
@@ -40,25 +46,38 @@ func ubuntuTarget(path string)(target,error){
 }
 
 func installUbuntu(ctx context.Context,payload,next string)error{
-    account,err:=user.Lookup("janus-approval");if err!=nil{return err}
-    uid,err:=strconv.ParseUint(account.Uid,10,32);if err!=nil||uid==0{return errors.New("invalid Ubuntu approval account")}
+    paths:=[]string{ubuntuCLI}
+    _,coreErr:=os.Stat(ubuntuCore)
+    if coreErr==nil{paths=append(paths,ubuntuCore)}
+    const bundle="/usr/local/libexec/janus-approval.bundle"
+    if _,e:=os.Stat(bundle);e==nil{
+        if err:=os.Link(filepath.Join(payload,"janus-approval"),filepath.Join(payload,"janus-approval.bundle"));err!=nil{return err}
+        paths=append(paths,bundle)
+    }
     for _,name:=range []string{"janus","janus-approval-core"}{
         f,err:=elf.Open(filepath.Join(payload,name));if err!=nil{return err}
         f.Close()
         if f.Type!=elf.ET_EXEC||f.Machine!=map[string]elf.Machine{"amd64":elf.EM_X86_64,"arm64":elf.EM_AARCH64}[runtime.GOARCH]{return errors.New("invalid Ubuntu release architecture")}
     }
-    lock,err:=api.TransportLock("/var/lib/janus-approval",uint32(uid),true)
-    if err!=nil{return err}
-    defer lock.Close()
-    if _,err=ubuntuTarget(ubuntuCLI);err!=nil{return err}
+    if _,e:=os.Stat("/var/lib/janus-approval");coreErr==nil||!os.IsNotExist(e){
+        account,err:=user.Lookup("janus-approval");if err!=nil{return err}
+        uid,err:=strconv.ParseUint(account.Uid,10,32);if err!=nil||uid==0{return errors.New("invalid Ubuntu approval account")}
+        lock,err:=api.TransportLock("/var/lib/janus-approval",uint32(uid),true)
+        if err!=nil{return err}
+        defer lock.Close()
+    }
+    if _,err:=ubuntuTarget(ubuntuCLI);err!=nil{return err}
     running,err:=os.Stat("/proc/self/exe");if err!=nil{return err}
     current,err:=os.Stat(ubuntuCLI)
     if err!=nil||!os.SameFile(running,current){return errors.New("CLI changed during upgrade; rerun sudo janus upgrade")}
     restart:=func(ctx context.Context)error{
         ctx,cancel:=context.WithTimeout(ctx,45*time.Second);defer cancel()
-        return exec.CommandContext(ctx,"/usr/bin/systemctl","try-restart","janus-approval-core.service").Run()
+        if coreErr==nil{
+            if err:=exec.CommandContext(ctx,"/usr/bin/systemctl","try-restart","janus-approval-core.service").Run();err!=nil{return err}
+        }
+        return exec.CommandContext(ctx,ubuntuCLI,"__ssh-admin","setup").Run()
     }
-    return replaceHost(payload,[]string{ubuntuCore,ubuntuCLI},func()error{
+    return replaceHost(payload,paths,func()error{
         check,cancel:=context.WithTimeout(ctx,15*time.Second);defer cancel()
         data,err:=exec.CommandContext(check,ubuntuCLI,"version").Output();if err!=nil{return err}
         if err=verifyVersionOutput(string(data),next);err!=nil{return err}

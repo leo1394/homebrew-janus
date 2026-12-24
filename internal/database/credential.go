@@ -13,6 +13,7 @@ import (
     "strconv"
     "strings"
 
+    "github.com/leo1394/homebrew-janus/internal/credentialinput"
     "github.com/leo1394/homebrew-janus/internal/store"
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
@@ -29,13 +30,16 @@ func confirmTransport(ctx context.Context,a store.Account,target Target,fingerpr
     if a.Provider!="mysql"&&a.Provider!="postgresql"||a.Provider!=target.Provider||a.User!=target.User||a.Port!=target.Port||a.Host!=target.Host{return ""}
     helper,err:=HelperPath();if err!=nil{return ""}
     id:=a.CredentialID;if id==""{id=a.ID}
-    fields:=map[string]string{"operation":"transport","provider":a.Provider,"accountId":id,"user":a.User,"host":a.Host,"port":strconv.Itoa(a.Port),"tlsMode":"auto","fingerprint":fingerprint,"previousFingerprint":target.TLSPin,"deviceName":mysqlDeviceName(a,saved)}
+    input:=credentialinput.Mode(ctx)
+    if input==credentialinput.Unavailable{return ""}
+    fields:=map[string]string{"input":input,"operation":"transport","provider":a.Provider,"accountId":id,"user":a.User,"host":a.Host,"port":strconv.Itoa(a.Port),"tlsMode":"auto","fingerprint":fingerprint,"previousFingerprint":target.TLSPin,"deviceName":mysqlDeviceName(a,saved)}
     if a.Provider=="postgresql"{fields["targetDatabase"]=target.Database}
     request,err:=json.Marshal(fields)
     if err!=nil{return ""}
     bounded,cancel:=context.WithTimeout(ctx,180*time.Second);defer cancel()
     cmd:=exec.CommandContext(bounded,helper,"--database-credential")
     cmd.Stdin=bytes.NewReader(request)
+    if input==credentialinput.TTY{interruptible(cmd)}
     reply,err:=cmd.Output();if err!=nil||bounded.Err()!=nil{return ""}
     switch trustDecision(reply){case trustOnce:return trustOnce;case trustRemember:return trustRemember}
     return ""
@@ -48,7 +52,7 @@ func mysqlDeviceName(a store.Account,p janus.Profile)string{
 }
 func DatabasePassword(ctx context.Context,a store.Account,namespace string,enroll bool,saved janus.Profile,tlsMode ...string)([]byte,error){
     operation:="read";if enroll{operation="enroll"}
-    return credentialOperationWithDisplay(ctx,a,namespace,operation,"",mysqlDeviceName(a,saved),saved.Database,saved.ID,tlsMode...)
+    return credentialOperationWithDisplay(ctx,a,namespace,operation,"",mysqlDeviceName(a,saved),saved.Database,saved.ID,nil,tlsMode...)
 }
 
 // Password is owner-process-only. It never accepts a caller-selected helper path.
@@ -60,10 +64,19 @@ func Password(ctx context.Context,a store.Account,namespace string,enroll bool,t
 func ConfirmWebsite(ctx context.Context,a store.Account,namespace string)error{_,err:=credentialOperation(ctx,a,namespace,"confirm");return err}
 func DeleteCredential(ctx context.Context,a store.Account,namespace string)error{secret,err:=credentialOperation(ctx,a,namespace,"delete");for i:=range secret{secret[i]=0};return err}
 func WebsitePassword(ctx context.Context,a store.Account,namespace,browser string,enroll bool)([]byte,error){
-    operation:="read";if enroll{operation="enroll"};return credentialOperationWithDisplay(ctx,a,namespace,operation,browser,"","","")
+    operation:="read";if enroll{operation="enroll"};return credentialOperationWithDisplay(ctx,a,namespace,operation,browser,"","","",nil)
 }
-func credentialOperation(ctx context.Context,a store.Account,namespace,operation string,tlsMode ...string)([]byte,error){return credentialOperationWithDisplay(ctx,a,namespace,operation,"","","","",tlsMode...)}
-func credentialOperationWithDisplay(ctx context.Context,a store.Account,namespace,operation,browser,deviceName,targetDatabase,deviceID string,tlsMode ...string)([]byte,error){
+func credentialOperation(ctx context.Context,a store.Account,namespace,operation string,tlsMode ...string)([]byte,error){return credentialOperationWithDisplay(ctx,a,namespace,operation,"","","","",nil,tlsMode...)}
+// Enroll verifies the binding before the caller selects a new account. A
+// terminal helper also waits for this result before writing to Keychain.
+func Enroll(ctx context.Context,a store.Account,namespace string,saved janus.Profile,verify func([]byte)error,tlsMode ...string)error{
+    if verify==nil||a.Provider=="website"{return errors.New("invalid credential verification")}
+    secret,err:=credentialOperationWithDisplay(ctx,a,namespace,"enroll","",mysqlDeviceName(a,saved),saved.Database,saved.ID,verify,tlsMode...)
+    clear(secret)
+    return err
+}
+
+func credentialOperationWithDisplay(ctx context.Context,a store.Account,namespace,operation,browser,deviceName,targetDatabase,deviceID string,verify func([]byte)error,tlsMode ...string)([]byte,error){
     helper,err:=HelperPath();if err!=nil{return nil,err}
     credentialID:=a.CredentialID;if credentialID==""{credentialID=a.ID}
     mode:="verify";if len(tlsMode)>0&&tlsMode[0]!=""{mode=tlsMode[0]}
@@ -71,6 +84,10 @@ func credentialOperationWithDisplay(ctx context.Context,a store.Account,namespac
     access:="";if len(tlsMode)>4{access=tlsMode[4]}
     candidate:="";if a.Provider=="website"&&operation=="delete"{candidate=a.CandidateCredentialID}
     fields:=map[string]string{"sqlAccess":access,"sqlDatabase":scope,"sqlTask":task,"sqlIdleMinutes":idle,"candidateAccountId":candidate,"accountId":credentialID,"host":a.Host,"user":a.User,"port":strconv.Itoa(a.Port),"operation":operation,"namespace":namespace,"tlsMode":mode,"provider":a.Provider,"environment":a.Environment,"websiteOrigin":a.WebsiteOrigin,"browser":browser}
+    if a.Provider!="website"&&operation!="delete"{
+        fields["input"]=credentialinput.Mode(ctx)
+        if operation=="enroll"&&fields["input"]==credentialinput.Unavailable{return nil,credentialinput.ErrUnavailable}
+    }
     if deviceName!=""{fields["deviceName"]=deviceName}
     if deviceName!=""&&(a.Provider=="mysql"||a.Provider=="postgresql")&&operation=="read"&&scope==""&&access==""{fields["deviceID"]=deviceID}
     if a.Provider=="postgresql"&&targetDatabase!=""{fields["targetDatabase"]=targetDatabase}
@@ -80,18 +97,55 @@ func credentialOperationWithDisplay(ctx context.Context,a store.Account,namespac
         if a.IAMNeedsRotation{fields["legacyIAMDelete"]="1"}
     }
     request,err:=json.Marshal(fields);if err!=nil{return nil,err}
-    bounded,cancel:=context.WithTimeout(ctx,190*time.Second);defer cancel()
+    timeout:=190*time.Second
+    terminalEnrollment:=fields["input"]==credentialinput.TTY&&operation=="enroll"
+    if terminalEnrollment{
+        if verify==nil{return nil,errors.New("terminal enrollment requires login verification")}
+        timeout+=270*time.Second // Includes interactive TLS confirmation.
+    }
+    bounded,cancel:=context.WithTimeout(ctx,timeout);defer cancel()
     cmd:=exec.CommandContext(bounded,helper,"--database-credential");cmd.Stdin=bytes.NewReader(request)
+    if fields["input"]==credentialinput.TTY{interruptible(cmd)}
+    return runCredentialHelper(bounded,cancel,cmd,operation,terminalEnrollment,verify)
+}
+
+func runCredentialHelper(bounded context.Context,cancel context.CancelFunc,cmd *exec.Cmd,operation string,terminalEnrollment bool,verify func([]byte)error)([]byte,error){
+    var decision *os.File
+    if terminalEnrollment{
+        reader,writer,e:=os.Pipe();if e!=nil{return nil,e}
+        defer reader.Close();defer writer.Close()
+        cmd.ExtraFiles=[]*os.File{reader}
+        decision=writer
+    }
     // Retain only a bounded in-memory diagnostic, and return allowlisted codes.
     // Never forward raw native stderr or credential bytes.
     var diagnostic credentialDiagnostic
     cmd.Stderr=&diagnostic
     pipe,err:=cmd.StdoutPipe();if err!=nil{return nil,errors.New("cannot create private credential channel")}
     if err:=cmd.Start();err!=nil{return nil,errors.New("cannot start native credential approval")}
+    if decision!=nil{cmd.ExtraFiles[0].Close()}
     secret,readErr:=io.ReadAll(io.LimitReader(pipe,16385));if len(secret)>16384{cancel()}
+    var verificationErr error
+    if decision!=nil{
+        if readErr==nil&&len(secret)>0&&len(secret)<=16384&&bounded.Err()==nil{
+            verificationErr=verify(secret)
+            if verificationErr==nil&&bounded.Err()==nil{_,readErr=decision.Write([]byte{1})}
+        }
+        decision.Close()
+    }
     waitErr:=cmd.Wait()
+    if verificationErr!=nil{clear(secret);return nil,verificationErr}
     if readErr!=nil||waitErr!=nil||len(secret)>16384||operation!="delete"&&operation!="confirm"&&len(secret)==0{for i:=range secret{secret[i]=0};return nil,credentialOperationError(bounded.Err(),readErr,waitErr,diagnostic.String())}
+    if verify!=nil&&decision==nil{
+        if err:=verify(secret);err!=nil{clear(secret);return nil,err}
+    }
     return secret,nil
+}
+
+// Give a terminal reader time to restore the line discipline on cancellation.
+func interruptible(cmd *exec.Cmd){
+    cmd.Cancel=func()error{return cmd.Process.Signal(os.Interrupt)}
+    cmd.WaitDelay=2*time.Second
 }
 
 type credentialDiagnostic struct{bytes.Buffer}
@@ -105,6 +159,8 @@ func credentialOperationError(contextErr,readErr,waitErr error,diagnostic string
         fields:=strings.Fields(line);if len(fields)<2||len(fields)>3||fields[0]!="JANUS_CREDENTIAL_ERROR"{continue}
         status:="";if len(fields)==3{if n,err:=strconv.ParseInt(fields[2],10,32);err==nil{status="; macOS status "+strconv.FormatInt(n,10)}}
         switch fields[1]{
+        case "keychain_locked":return connectionFailure("login Keychain is locked; unlock it on the Mac before retrying [KEYCHAIN_LOCKED]")
+        case "terminal_input":return connectionFailure("terminal input cancelled, invalid, timed out or did not match [TERMINAL_INPUT]")
         case "caller_validation":return errors.New("native helper rejected caller identity/signature; rebuild and verify the CLI and helper together [CALLER_VALIDATION_FAILED]"+status)
         case "keychain_open":return errors.New("cannot open the login Keychain; check that it is available and unlocked [KEYCHAIN_OPEN_FAILED]"+status)
         case "item_lookup":return errors.New("cannot locate the selected Keychain item; check Keychain availability [KEYCHAIN_LOOKUP_FAILED]"+status)

@@ -2,7 +2,7 @@
 set -euo pipefail
 identity=$1
 flags="-X github.com/leo1394/homebrew-janus/internal/metadata.Version=$2 -X github.com/leo1394/homebrew-janus/internal/metadata.Date=$3"
-base=build/approval-plugin
+base=${APPROVAL_BUILD_DIR:-build/approval-plugin}
 sign(){
     codesign --force --sign "$identity" --options runtime --identifier "$1" "$2"
     codesign --verify --strict "$2"
@@ -32,7 +32,15 @@ for platform in ${APPROVAL_PLATFORMS:-mac ubuntu}; do
         files=(janus-approval-core janus-approval.service janus-approval-core.service janus-approval.socket)
         cp deploy/approval/janus-approval{,-core}.service deploy/approval/janus-approval.socket "$out/"
         digest=$(cd "$out" && shasum -a 256 janus janus-approval "${files[@]}" | shasum -a 256 | cut -d' ' -f1)
-        sed "s/@PAYLOAD_SHA256@/$digest/;s/@CORE_VERSION@/$2/g" deploy/approval/migrate-plugin.sh > "$out/install.sh"
+        pair=$(cd "$out" && shasum -a 256 janus janus-approval | shasum -a 256 | cut -d' ' -f1)
+        {
+            echo '#!/bin/bash'
+            echo 'if [[ ${1:-} == --check || ${1:-} == --install ]]; then'
+            sed "s/@PAYLOAD_SHA256@/$digest/;s/@CORE_VERSION@/$2/g" deploy/approval/migrate-plugin.sh
+            echo 'exit'
+            echo 'fi'
+            sed "s/^BUNDLED=.*/BUNDLED=$pair/" install.sh
+        } > "$out/install.sh"
     fi
     (cd "$out" && shasum -a 256 janus janus-approval "${files[@]}" install.sh > checksums)
 done

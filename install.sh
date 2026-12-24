@@ -1,6 +1,52 @@
 #!/bin/bash
-# Bash 3.2+. Installs without Homebrew. No sudo or shell startup edits.
+# Standalone installer. Linux system installation requires administrator approval.
 set -euo pipefail
+# Linux installs one CLI with an embedded SSH service and a pinned optional
+# phone transport. Only the verified staged executable initializes the host.
+install_linux() (
+    set -euo pipefail
+    export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    local source=$1 version=$2 bundled=$3 arch asset base digest expected f
+    case "$(uname -m)" in x86_64) arch=x86_64;; aarch64|arm64) arch=arm64;; *) echo 'Unsupported Linux architecture.' >&2; exit 1;; esac
+    umask 077
+    work=$(mktemp -d /var/tmp/janus-install.XXXXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    if [[ -z $source ]]; then
+        base=https://github.com/leo1394/homebrew-janus/releases
+        fetch=(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120)
+        if [[ -z $version ]]; then
+            version=$("${fetch[@]}" -o /dev/null -w '%{url_effective}' "$base/latest")
+            version=${version##*/v}
+        fi
+        [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+        asset=janus_${version}_linux_${arch}.tar.gz
+        "${fetch[@]}" "$base/download/v$version/SHA256SUMS" -o "$work/manifest"
+        expected=$(awk -v n="$asset" '$2==n{print $1}' "$work/manifest")
+        [[ $expected =~ ^[0-9a-f]{64}$ ]] || { echo "No Linux release checksum for $asset" >&2; exit 1; }
+        "${fetch[@]}" "$base/download/v$version/$asset" -o "$work/release"
+        echo "$expected  $work/release" | sha256sum -c -
+        tar -xzf "$work/release" -C "$work" --no-same-owner janus janus-approval checksums
+    else
+        for f in janus janus-approval checksums; do
+            [[ -f $source/$f && ! -L $source/$f ]] || { echo "Missing Linux release file: $f" >&2; exit 1; }
+            install -m 0600 "$source/$f" "$work/$f"
+        done
+    fi
+    cd "$work"
+    for f in janus janus-approval; do
+        [[ -f $f && ! -L $f ]] || exit 1
+        expected=$(awk -v n="$f" '$2==n{print $1}' checksums)
+        [[ $expected =~ ^[0-9a-f]{64}$ ]] || exit 1
+        echo "$expected  $f" | sha256sum -c -
+    done
+    if [[ -n $bundled ]]; then
+        digest=$(sha256sum janus janus-approval | sha256sum | cut -d' ' -f1)
+        [[ $digest == "$bundled" ]] || { echo 'Janus installer payload mismatch.' >&2; exit 1; }
+    fi
+    chmod 0700 janus
+    ./janus __ssh-install
+)
+BUNDLED=""
 REPO=https://github.com/leo1394/homebrew-janus
 VERSION=
 PREFIX=${HOME}/.local
@@ -16,6 +62,15 @@ while [ $# -gt 0 ]; do
         *) echo "Unknown option: $1" >&2; usage >&2; exit 1;;
     esac
 done
+if [ "$(uname -s)" = Linux ]; then
+    [[ $PREFIX == "$HOME/.local" || $PREFIX == /usr/local ]] || { echo 'Linux uses /usr/local for the shared Janus installation.' >&2; exit 1; }
+    if [[ -n $BUNDLED ]]; then LOCAL=$(cd "$(dirname "$0")" && pwd -P); fi
+    if [[ $EUID != 0 ]]; then
+        exec /usr/bin/sudo -- /bin/bash -c "$(declare -f install_linux)"$'\n''install_linux "$@"' janus-install "$LOCAL" "$VERSION" "$BUNDLED"
+    fi
+    install_linux "$LOCAL" "$VERSION" "$BUNDLED"
+    exit
+fi
 [ "$(uname -s)" = Darwin ] || { echo 'Janus Confidential CLI requires macOS.' >&2; exit 1; }
 case "$(uname -m)" in arm64|x86_64) ARCH=$(uname -m);; *) echo 'Unsupported architecture.' >&2; exit 1;; esac
 for tool in shasum tar mktemp; do command -v "$tool" >/dev/null || { echo "Missing dependency: $tool" >&2; exit 1; }; done

@@ -25,6 +25,12 @@ func(h transportHost)plist()string{
 
 func(h transportHost)prepare()error{
     if runtime.GOOS=="linux"{
+        if _,err:=regular("/etc/janus-ssh/phone-owner",true);err==nil{
+            for _,path:=range []string{"/etc/janus-approval/trusted-phone","/etc/systemd/system/janus-approval.service","/etc/janus-approval/server.crt"}{
+                if _,e:=regular(path,true);e!=nil{return invalid}
+            }
+            return nil
+        }
         for _,path:=range []string{"/usr/local/libexec/janus-approval-core","/etc/systemd/system/janus-approval-core.service","/etc/systemd/system/janus-approval.service","/etc/systemd/system/janus-approval.socket"}{
             if _,e:=regular(path,true);e!=nil{return errors.New("provision Ubuntu Core, systemd units and trust anchor before installing approval")}
         }

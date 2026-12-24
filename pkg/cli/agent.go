@@ -154,6 +154,8 @@ func completeShareFile(cmd *cobra.Command,args []string,prefix string)([]string,
     return out,cobra.ShellCompDirectiveNoFileComp
 }
 func completeSpawn(cmd *cobra.Command,args []string,prefix string)([]string,cobra.ShellCompDirective){
+    if len(args)>0&&args[len(args)-1]=="--input"{return []string{"auto","gui","tty"},cobra.ShellCompDirectiveNoFileComp}
+    if len(args)==0&&strings.HasPrefix(prefix,"-"){return []string{"--input","--help"},cobra.ShellCompDirectiveNoFileComp}
     if len(args)==0{out:=[]string{};for _,kind:=range []string{"agent","mysql","postgresql","postgres","pg","sqlite"}{if strings.HasPrefix(kind,prefix){out=append(out,kind)}};return out,cobra.ShellCompDirectiveNoFileComp}
     if len(args)>0&&args[0]=="sqlite"{
         if args[len(args)-1]=="--mode"{return []string{"auto","live","snapshot"},cobra.ShellCompDirectiveNoFileComp}
@@ -163,7 +165,7 @@ func completeSpawn(cmd *cobra.Command,args []string,prefix string)([]string,cobr
         if args[len(args)-1]=="--ca"{return nil,cobra.ShellCompDirectiveDefault}
         if args[len(args)-1]=="--tls"{return []string{"auto","verify","disabled"},cobra.ShellCompDirectiveNoFileComp}
         if strings.HasPrefix(prefix,"-"){
-            flags:=[]string{"-p","--port","--database","--ca","--tls","--no-client","--help"}
+            flags:=[]string{"-p","--port","--database","--ca","--tls","--no-client","--input","--help"}
             flags=append(flags,"-d")
             return flags,cobra.ShellCompDirectiveNoFileComp
         }

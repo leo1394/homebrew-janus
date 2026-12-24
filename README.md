@@ -6,17 +6,32 @@
 
 Manage SSH hosts, PostgreSQL and MySQL databases, remote AI Agents and integrated Agent CLI accounts with native authentication.
 
-- **Janus Confidential CLI never stores passwords itself; passwords are stored securely only in macOS Keychain.** Device configuration contains connection details only.
-- **Safer Agent CLI accounts.** Enter passwords in Janus native dialogs instead of AI conversations. Keychain storage and authorized sessions significantly reduce the risk of credential leakage.
-- **Authenticate once per master.** Later sessions reuse the live SSH master.
+- **Device profiles contain no passwords.** Janus uses system-protected credential storage.
+- **Safer Agent CLI accounts.** Enter passwords in a Janus dialog or a private terminal. Agents use authorized sessions.
+- **Authenticate once per master on macOS.** Later sessions reuse the live SSH master.
 - **Stop reuse without breaking work.** `disconnect` preserves established sessions.
 - **A2X-compatible Agents.** Connect to any Agent that follows the [A2X protocol specification](https://github.com/leo1394/A2X).
 
-## Requirements
+## Ubuntu quick start
 
-macOS 14+ (Apple Silicon or Intel), system OpenSSH, and a graphical login session for password and authentication dialogs.
+In the verified Ubuntu 24.04 release directory, run the following commands with your SSH account and host.
 
-## Installation
+```sh
+bash install.sh
+janus spawn developer@staging.example.com -p 22
+janus devices
+janus connect ID
+```
+
+Janus requests administrator authorization during setup and enrollment. Choose phone approval on Server or local authentication on Desktop. For first-time private phone pairing, scan the invitation in Janus Approval on the same Tailscale network with HTTPS enabled. Confirm public hostname disclosure before certificate issuance. Run `janus approval pair` before the displayed expiry to refresh the pairing. Check the server fingerprint independently and enter and confirm the SSH password. Each connection requires fresh authorization.
+
+Use `janus approval set ID`, `janus rotate ID`, `janus remove ID` and `janus upgrade` to manage approval, rotate a verified password, remove a device and credential, or upgrade. See the [Ubuntu guide](deploy/ssh/README.md).
+
+## macOS requirements
+
+macOS 14+ (Apple Silicon or Intel), system OpenSSH, and an available login Keychain. Local authentication requires access to the system UI.
+
+## macOS installation
 
 The standalone installer registers the Janus skill for supported agents found on PATH. After installing with Homebrew or adding another agent, run `janus skill install`. Existing custom skills are preserved. The skill reads its guide from the installed CLI, so upgrades take effect automatically.
 
@@ -37,13 +52,31 @@ export MANPATH="$HOME/.local/share/man:${MANPATH:-}"
 
 The installer downloads and verifies the matching package. Use `--version X.Y.Z` to select a version.
 
-## First connection
+## Enroll from a remote Mac runner
+
+Use a private interactive terminal on the runner under the macOS account that runs Janus. Its login Keychain must be unlocked.
+
+```sh
+janus spawn --input tty builder@example.com -p 3233
+janus rotate --input tty DEVICE_ID
+janus spawn mysql analyst@db.example.com --input tty --no-client
+janus spawn pg analyst@db.example.com --input tty --no-client
+janus credential --add iam --iam-host iam.example.com --environment test --username USER --input tty
+```
+
+Use `--input auto|gui|tty` with `spawn`, `connect`, `rotate` and `credential`. The default `auto` selects the local desktop dialog or the foreground terminal for SSH and headless sessions. Use `gui` or `tty` to choose explicitly. Cancellation and input errors end the attempt.
+
+Verify a new SSH host's SHA-256 fingerprint independently before typing `yes`. Enter a new password twice within 180 seconds with echo off. Press Ctrl-C to cancel. For database certificate or plaintext warnings, check the details before typing `once` or `remember`. Enter cancels. Avoid recorded, shared, CI and agent terminals. Janus does not accept new passwords through arguments, environment variables or stdin pipes.
+
+Input selection leaves existing approvals unchanged. Local authentication still requires access to the Mac. Configure phone approval for supported devices in advance for subsequent remote access. If you see `KEYCHAIN_LOCKED`, unlock the login Keychain before retrying. Website passwords and MFA codes still use the native UI.
+
+## First connection on macOS
 
 You need an SSH account that accepts password authentication and a reachable host:
 
 ```sh
 janus spawn builder@example.com -p 3233
-# Confirm the host key and enter the password in native UI.
+# Verify the host fingerprint independently and enter the password.
 # Exit the remote shell to return here; the master stays reusable.
 janus devices
 janus rename builder@example.com 'Build Server'
@@ -59,7 +92,7 @@ Each listing checks each protocol, host and port combination once, with up to ei
 
 ### Plugin versions
 
-Use `janus upgrade` to update Core and all installed plugins to the same stable version. Review the plan once, or use `janus upgrade --yes` for unattended updates. Janus skips missing and current plugins. Finish active approvals and sessions before upgrading. On a provisioned Ubuntu host, run `sudo janus upgrade` to include the session service.
+Use `janus upgrade` to update Core and all installed plugins to the same stable version. Review the plan once, or use `janus upgrade --yes` for unattended updates. Janus skips missing and current plugins. Finish active approvals and sessions before upgrading. Ubuntu requests administrator authorization when updating installed services.
 
 If a plugin fails after Core updates, rerun the same command to finish. This also works after updating Core directly through Homebrew. Check versions with `janus plugin list`. The individual plugin commands remain available for maintenance.
 
@@ -159,7 +192,7 @@ return JSON. Available capabilities depend on the remote Agent server.
 <tr><td><code>disconnect&nbsp;[ID|NAME&nbsp;...]</code></td><td>Stop master reuse; keep existing sessions; no argument opens the selector</td></tr>
 <tr><td><code>bridge&nbsp;[ID|NAME]</code></td><td>Bridge desktop clients to authenticated A2X/Pi sessions using newline-delimited JSON; omit the target to list agent devices</td></tr>
 <tr><td><code>remove&nbsp;[ID|NAME&nbsp;...]</code></td><td>Select devices or accounts when omitted; reject ambiguous names and referenced accounts; MySQL retains its account. PostgreSQL requests credential removal approval</td></tr>
-<tr><td><code>credential&nbsp;--rotate&nbsp;ID|NAME</code></td><td>Rotate credentials by account or device ID/name via native UI; preserve the old item</td></tr>
+<tr><td><code>credential&nbsp;--rotate&nbsp;ID|NAME</code></td><td>Rotate credentials by account or device ID/name and preserve the old item</td></tr>
 <tr><td><code>credential&nbsp;[--json]</code></td><td>List accounts; --edit verifies a replacement password; --remove deletes an unreferenced account</td></tr>
 <tr><td><code>session&nbsp;list|close|revoke</code></td><td>List or terminate managed PostgreSQL, MySQL and CLI account sessions</td></tr>
 <tr><td><code>rename&nbsp;ID|NAME&nbsp;NEW_NAME</code></td><td>Change the unique, case-insensitive display name. SQLite filenames stay unchanged. Quote existing names with spaces. New names can span multiple words.</td></tr>
@@ -220,7 +253,7 @@ Every successful `spawn`, `connect` or `\c` switch refreshes the databases that 
 
 A PostgreSQL device is identified by login, host and port, for example `analyst@db.example.com:5432`. The `-d` option on `spawn` and `connect` selects a database for that connection only. Changing databases or renaming the device keeps its ID, Keychain credential and TLS settings. Rotate the credential with `janus credential --rotate DEVICE_ID`. Removing the last PostgreSQL device for a login requires approval to delete its selected Keychain credential.
 
-Use `--tls verify` or `--ca` for strict validation. The default `auto` verifies first. Trusting a certificate fingerprint or allowing plaintext after an explicit TLS refusal requires separate confirmation. Check the fingerprint independently. `--tls disabled` explicitly selects plaintext. Enter passwords only in the native window.
+Use `--tls verify` or `--ca` for strict validation. The default `auto` verifies first. Trusting a certificate fingerprint or allowing plaintext after an explicit TLS refusal requires separate confirmation. Check the fingerprint independently. `--tls disabled` explicitly selects plaintext.
 
 End one SQL statement with `;`. Use `\?` for help, `\l` for databases, `\dn` for schemas, `\dt` for tables, `\dv` for views, `\d public.orders` for columns, `\du` for roles, `\x` for vertical output and `\q` to exit. `\c NAME` switches to another accessible database on the same device after the current transaction ends. Failed switches preserve the session. Results are limited to 1,000 rows or 1 MiB of values.
 
@@ -239,7 +272,7 @@ janus session close SESSION_ID
 
 MySQL opens without a default database when you omit `-d`. Run `SHOW DATABASES;` and `USE orders;` to choose one within that session.
 
-Enter passwords only in the native window. Janus stores them in Keychain. New devices default to `--tls auto`, which checks system trust and the server address first.
+Janus stores passwords in Keychain. New devices default to `--tls auto`, which checks system trust and the server address first.
 
 - For a private certificate or address mismatch, verify the SHA-256 fingerprint independently with the administrator. Trust Once and Trust and Remember keep the connection encrypted. A changed certificate requires fresh approval. Expired certificates cannot be approved.
 - Janus offers plaintext only when the server does not advertise TLS and no certificate is pinned. Plaintext can expose credentials and data. Cancellation or timeout stops the connection.
@@ -254,7 +287,7 @@ A verified password replacement revokes the account's existing SQL sessions. Age
 
 ## Agent CLI accounts
 
-Use a CLI identity and access management (IAM) service compatible with the Janus sign-in API. Replace the example host, environment and username, then verify the destination in the native dialog.
+Use a CLI identity and access management (IAM) service compatible with the Janus sign-in API. Replace the example host, environment and username, then verify the destination before entering the password.
 
 ```sh
 janus credential --add iam --iam-host iam.example.com --environment test --username USER --json
@@ -262,7 +295,7 @@ janus credential --add iam --iam-host iam.example.com --environment test --usern
 
 Give the returned `resourceID` to a Janus-integrated CLI. It uses `janus session serve` to request native authorization, inspect identity and revoke the session. Janus keeps passwords in Keychain and holds tokens in memory. Business APIs require separate integration.
 
-When upgrading from 0.2.11 or earlier, a legacy account may return `credential_rotation_required`. Check the saved host with `janus credential`, then run `janus credential --rotate ACCOUNT_ID` and verify the account in the native dialog. The account ID stays the same.
+When upgrading from 0.2.11 or earlier, a legacy account may return `credential_rotation_required`. Check the saved host with `janus credential`, then run `janus credential --rotate ACCOUNT_ID` and verify the account. The account ID stays the same.
 
 For integration details, see the [Agent CLI integration guide](docs/cli-integration.md).
 

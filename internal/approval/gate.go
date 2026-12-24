@@ -249,8 +249,16 @@ func(g *Gate) ServeHTTP(w http.ResponseWriter,r *http.Request){
 }
 
 // ForwardLease only ever sees a public ticket. Core generates the challenge
-// and checks the original phone signature before opening its own database.
+// and verifies the phone signature before opening a session.
 func(g *Gate)ForwardLease(c net.Conn,host string){
+    g.forward(c,host,api.ReadScope)
+}
+
+func(g *Gate)ForwardSSH(c net.Conn,host string){
+    g.forward(c,host,api.SSHScope)
+}
+
+func(g *Gate)forward(c net.Conn,host,scope string){
     defer c.Close()
     c.SetReadDeadline(time.Now().Add(4*time.Second))
     reader:=bufio.NewReaderSize(c,4097)
@@ -262,7 +270,7 @@ func(g *Gate)ForwardLease(c net.Conn,host string){
     canonical,_:=json.Marshal(t)
     now:=time.Now().Unix()
     if !bytes.Equal(raw,canonical)||t.Host!=host||t.HostPin!=g.pin||t.KeyID!=g.keyID||
-        t.Expires<=now||t.Expires>now+120||t.Scope!=api.ReadScope||len(t.Challenge)!=64{return}
+        t.Expires<=now||t.Expires>now+120||t.Scope!=scope||len(t.Challenge)!=64{return}
     if _,err=hex.DecodeString(t.Challenge);err!=nil{return}
     c.SetReadDeadline(time.Time{})
     ctx,cancel:=context.WithCancel(context.Background())

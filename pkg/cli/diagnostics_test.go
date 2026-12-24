@@ -16,6 +16,8 @@ import (
 
 func TestActionableFailureCategories(t *testing.T){
     cases:=[]struct{path,message,stage,action string}{
+        {"janus spawn","terminal entry cancelled [TERMINAL_INPUT]","Credential input","--input tty"},
+        {"janus rotate","locked [KEYCHAIN_LOCKED]","Credential storage","Unlock the login Keychain"},
         {"janus connect","unknown device x","Saved device lookup","janus devices"},
         {"janus remove","native authorization was not completed [APPROVAL_NOT_COMPLETED]","Native credential operation","does not distinguish"},
         {"janus credential","native helper rejected caller [CALLER_VALIDATION_FAILED]","Native credential operation","signature verification enabled"},

@@ -1,9 +1,10 @@
 // Adapted from ConfidentialSSHOwnedMaster / session attachment: one persistent
-// OpenSSH master, password GUI only at master creation, fail-closed attachments.
+// OpenSSH master, credential input only at master creation, fail-closed attachments.
 package ssh
 
 import (
     "context"
+    "crypto/rand"
     "crypto/sha256"
     "errors"
     "fmt"
@@ -17,6 +18,7 @@ import (
     "syscall"
     "time"
 
+    "github.com/leo1394/homebrew-janus/internal/credentialinput"
     "github.com/leo1394/homebrew-janus/internal/store"
     "github.com/leo1394/homebrew-janus/internal/timing"
     "github.com/leo1394/homebrew-janus/pkg/janus"
@@ -140,7 +142,7 @@ func (r *Runtime) ensureMaster(ctx context.Context,p janus.Profile,options []str
     return r.startMaster(ctx,p,options,selectedID,false)
 }
 func (r *Runtime) startMaster(ctx context.Context,p janus.Profile,options []string,selectedID string,newTerminal bool)error{
-    if runtime.GOOS != "darwin" && r.Run == nil { return errors.New("SSH credential authorization requires macOS") }
+    if runtime.GOOS != "darwin" && r.Run == nil { return errors.New("shared SSH masters require macOS; use a managed SSH terminal on Linux") }
     if err := store.SecureDir(filepath.Join(r.Store.Root,"ssh")); err != nil { return err }
     if err:=r.controlDirectory(p,true);err!=nil{return err}
     timing.Mark("master_check_start")
@@ -162,6 +164,23 @@ func (r *Runtime) startMaster(ctx context.Context,p janus.Profile,options []stri
         kind:="ssh";if selected.IsAgent(){kind="agent"}
         env=append(env,"JANUS_SSH_DEVICE_ID="+selected.ID,"JANUS_SSH_DEVICE_NAME="+selected.Name,"JANUS_SSH_DEVICE_KIND="+kind)
     }
+    input:=credentialinput.Mode(ctx)
+    env=append(env,"JANUS_SSH_INPUT="+input)
+    // Only the signed askpass helper sees the candidate. The CLI sends a
+    // random transaction ID, never a password, and commits after mux readiness.
+    var finish func(string)error
+    if input==credentialinput.TTY&&r.Run==nil{
+        var token [32]byte;if _,err:=rand.Read(token[:]);err!=nil{return err}
+        env=append(env,fmt.Sprintf("JANUS_SSH_TRIAL=%x",token))
+        finish=func(action string)error{
+            bounded,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel()
+            cmd:=exec.CommandContext(bounded,helper,action)
+            cmd.Env=env
+            cmd.Stderr=r.Err
+            return cmd.Run()
+        }
+        defer func(){if finish!=nil{_ = finish("--discard-ssh")}}()
+    }
     masterBase := r.base(p)
     if options != nil { masterBase = []string{"-S",r.path(p),"-p",strconv.Itoa(p.Port),"-l",p.User,"-o","HostName="+p.Host}; masterBase = append(masterBase,options...) }
     args := append(masterBase, "-M", "-N", "-f", "-o", "ControlPersist="+strconv.Itoa(p.PersistSeconds), "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1", p.Host)
@@ -176,6 +195,13 @@ func (r *Runtime) startMaster(ctx context.Context,p janus.Profile,options []stri
         if newTerminal{r.stopUnregisteredMaster(p)}
         if err!=nil{return err}
         return errors.New("SSH master did not become ready")
+    }
+    if finish!=nil{
+        if err:=finish("--commit-ssh");err!=nil{
+            r.stopUnregisteredMaster(p)
+            return errors.New("could not confirm SSH credential storage; verify the login Keychain is unlocked")
+        }
+        finish=nil
     }
     trace("master_ready",started)
     return nil

@@ -10,13 +10,13 @@ Janus handles native approval, Keychain access and IAM sign-in. An integrated CL
 janus credential --add iam --iam-host iam.example.com --environment test --username USER --json
 ```
 
-The user enters the password only in Janus native UI. Use the successful response's `resourceID` for subsequent session requests, or read the account `id` from `janus credential --json`. Treat IDs as opaque identifiers. The current format is `janusacc-xxxx-xxxx-xxxx-xxxxxxxxxxxx`; do not generate IDs or derive them from usernames. Existing clients should rediscover current IDs rather than retain an older ID format.
+The user enters the password in the Janus dialog or in a private foreground terminal with `--input tty`. Automation must never supply a password. Use the successful response's `resourceID` for subsequent session requests, or read the account `id` from `janus credential --json`. Treat IDs as opaque identifiers. The current format is `janusacc-xxxx-xxxx-xxxx-xxxxxxxxxxxx`; do not generate IDs or derive them from usernames. Existing clients should rediscover current IDs rather than retain an older ID format.
 
 Replace `iam.example.com` with a hostname without a scheme, port or path. Janus uses HTTPS on port 443 and refuses redirects. Native approval binds the host, header namespace, environment and user. Session requests select a saved resource ID and cannot override its destination.
 
 The adapter calls `POST /api/v1/auth/login`, `GET /api/v1/auth/me` and `POST /api/v1/auth/logout`. It expects HTTP 200 with JSON containing `code: 0`, with login and identity results under `data`. Headers default to `X-IAM-Environment`, `X-IAM-User-ID` and `X-IAM-Tenant-ID`. Use `--iam-namespace example` at enrollment to change the middle component. Other authentication protocols require separate adapters.
 
-Legacy passwords without a host binding cannot be reused. On `credential_rotation_required`, verify the saved host and run `janus credential --rotate ACCOUNT_ID` to revalidate in the native dialog. Successful rotation preserves the account ID and previous Keychain item. Keep passwords out of chat, arguments, environment variables, logs and configuration.
+Legacy passwords without a host binding cannot be reused. On `credential_rotation_required`, verify the saved host and run `janus credential --rotate ACCOUNT_ID` to revalidate the login. Successful rotation preserves the account ID and previous Keychain item. Keep passwords out of chat, arguments, environment variables, logs and configuration.
 
 ## 2. Start the authorization process
 

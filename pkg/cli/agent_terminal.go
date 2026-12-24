@@ -79,6 +79,9 @@ func terminalInputBaseline(in,out *os.File)(map[int]bool,[]byte){
     return baseline,pending
 }
 func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,device string,loading ...func())(err error){
+    return runAgentTerminalInterval(ctx,client,in,out,device,time.Minute,loading...)
+}
+func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.File,device string,interval time.Duration,loading ...func())(err error){
     events,err:=client.TerminalEvents();if err!=nil{return err}
     cols,rows,err:=term.GetSize(int(out.Fd()));if err!=nil{return err}
     state,err:=term.MakeRaw(int(in.Fd()));if err!=nil{return err}
@@ -118,6 +121,10 @@ func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,dev
     writeOutput:=func(event a2x.TerminalEvent)error{stopLoading();request,stop:=context.WithTimeout(ctx,5*time.Second);defer stop();return output.event(request,client,event,modes)}
     var transportErr error
     failedWrite:=func(err error){transportErr=err;input=nil;resize=nil;client.Close()}
+    // SSH keepalives do not refresh the A2X read deadline. Keep one read-only
+    // request in flight at most, without blocking terminal input or output.
+    var heartbeat <-chan time.Time
+    var heartbeatAck chan error
     // A wheel gesture can produce hundreds of small reads. Allow one managed
     // input RPC at a time, batching subsequent bytes while still draining output.
     var pendingInput agentTerminalInput
@@ -152,6 +159,18 @@ func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,dev
         nextInput:=input
         if len(pendingInput.data)>=terminalReadSize{nextInput=nil}
         select {
+        case <-heartbeat:
+            if heartbeatAck==nil&&transportErr==nil{
+                heartbeatAck=make(chan error,1)
+                go func(ack chan<- error){
+                    request,stop:=context.WithTimeout(ctx,30*time.Second);defer stop()
+                    ack<-client.Call(request,"agent.info",struct{}{},nil)
+                }(heartbeatAck)
+            }
+        case err:=<-heartbeatAck:
+            heartbeatAck=nil
+            // Legacy Pi terminals can open without agent.info support.
+            if err!=nil&&a2x.SafeErrorCode(err)!=-32601&&transportErr==nil{failedWrite(err)}
         case err:=<-inputAck:
             inputAck=nil
             if err!=nil&&client.CanControl()&&sentEpoch==client.Attachment().Epoch{
@@ -160,6 +179,7 @@ func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,dev
             }
         case err:=<-opened:
             if err!=nil{return err};opened=nil
+            ticker:=time.NewTicker(interval);defer ticker.Stop();heartbeat=ticker.C
             if client.Multiplex(){output.start(client.Attachment());stopLoading();controlNotice()}
             for _,event:=range pendingOutput{if err:=writeOutput(event);err!=nil{return err}};pendingOutput=nil;pendingBytes=0
             if exitCode!=nil{return finish(*exitCode)}

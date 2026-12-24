@@ -5,6 +5,7 @@ import (
     "bytes"
     "context"
     "crypto/rand"
+    "database/sql"
     "encoding/hex"
     "encoding/json"
     "errors"
@@ -19,13 +20,14 @@ import (
     "syscall"
     "time"
 
+    "github.com/leo1394/homebrew-janus/internal/credentialinput"
     "github.com/leo1394/homebrew-janus/internal/deviceprofile"
     "github.com/leo1394/homebrew-janus/internal/store"
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
 
 type Runtime struct{Store store.Store;Namespace string}
-type Startup struct{SelectDatabase bool `json:"selectDatabase,omitempty"`;ImplicitPostgres bool `json:"implicitPostgres,omitempty"`;Profile janus.Profile `json:"profile"`;Account store.Account `json:"account"`;Pending bool `json:"pending"`;Enroll bool `json:"enroll"`;Socket string `json:"socket"`;UpgradeTLS bool `json:"upgradeTLS,omitempty"`}
+type Startup struct{Input string `json:"input,omitempty"`;SelectDatabase bool `json:"selectDatabase,omitempty"`;ImplicitPostgres bool `json:"implicitPostgres,omitempty"`;Profile janus.Profile `json:"profile"`;Account store.Account `json:"account"`;Pending bool `json:"pending"`;Enroll bool `json:"enroll"`;Socket string `json:"socket"`;UpgradeTLS bool `json:"upgradeTLS,omitempty"`}
 type Client struct{conn net.Conn;decoder *json.Decoder;mu sync.Mutex}
 func Dial(ctx context.Context,path string)(*Client,error){
     parent,err:=os.Lstat(filepath.Dir(path));if err!=nil{return nil,err};stat,ok:=parent.Sys().(*syscall.Stat_t);if !ok||!parent.IsDir()||parent.Mode().Perm()&0077!=0||stat.Uid!=uint32(os.Getuid()){return nil,errors.New("unsafe database socket directory")}
@@ -103,7 +105,9 @@ func(r Runtime)ensure(ctx context.Context,profile *janus.Profile,a store.Account
     var token [12]byte;if _,err:=rand.Read(token[:]);err!=nil{return "",err}
     path:=filepath.Join(r.directory(p),hex.EncodeToString(token[:])+".sock");if len(path)>100{return "",errors.New("database data directory is too long for a Unix socket")}
     accounts,err:=r.Store.Accounts();if err!=nil{return "",err};enroll:=true;for _,saved:=range accounts{if saved.ID==a.ID{enroll=false}}
-    input,_:=json.Marshal(Startup{SelectDatabase:pick!=nil,ImplicitPostgres:implicitPostgres,Profile:p,Account:a,Pending:pending,Enroll:enroll,Socket:path,UpgradeTLS:upgradeTLS})
+    mode:=credentialinput.Mode(ctx)
+    if enroll&&mode==credentialinput.Unavailable{return "",credentialinput.ErrUnavailable}
+    input,_:=json.Marshal(Startup{Input:mode,SelectDatabase:pick!=nil,ImplicitPostgres:implicitPostgres,Profile:p,Account:a,Pending:pending,Enroll:enroll,Socket:path,UpgradeTLS:upgradeTLS})
     executable,err:=os.Executable();if err!=nil{return "",err}
     cmd:=exec.Command(executable,"__"+p.Type+"-owner")
     if p.IsPostgreSQL(){for _,entry:=range os.Environ(){if !strings.HasPrefix(entry,"PG"){cmd.Env=append(cmd.Env,entry)}}}
@@ -111,7 +115,9 @@ func(r Runtime)ensure(ctx context.Context,profile *janus.Profile,a store.Account
     if pick!=nil{
         selection,err=cmd.StdinPipe();if err!=nil{return "",err};defer selection.Close()
     }else{cmd.Stdin=bytes.NewReader(input)}
-    cmd.Stderr=os.Stderr;cmd.SysProcAttr=&syscall.SysProcAttr{Setsid:true}
+    // Keep the controlling terminal only through password and transport
+    // confirmation. stdin remains the private startup/selection protocol.
+    cmd.Stderr=os.Stderr;cmd.SysProcAttr=&syscall.SysProcAttr{Setsid:mode!=credentialinput.TTY}
     ready,err:=cmd.StdoutPipe();if err!=nil{return "",err}
     if err:=cmd.Start();err!=nil{return "",err}
     result:=make(chan string,2)
@@ -172,6 +178,10 @@ func(r Runtime)saveAuthenticatedProfile(start Startup,selected janus.Profile)(ja
     return selected,nil
 }
 func(r Runtime)RunOwner(ctx context.Context,start Startup)error{
+    switch start.Input{
+    case credentialinput.GUI,credentialinput.TTY,credentialinput.Unavailable:ctx=credentialinput.WithMode(ctx,start.Input)
+    default:return errors.New("invalid database credential input mode")
+    }
     p:=start.Profile
     if start.SelectDatabase&&(!p.IsPostgreSQL()||start.Pending||start.Enroll||!start.ImplicitPostgres){return errors.New("invalid PostgreSQL discovery")}
     if !p.IsNetworkDatabase()||store.Validate(p)!=nil||filepath.Dir(start.Socket)!=r.directory(p)||!strings.HasSuffix(start.Socket,".sock"){return errors.New("invalid database startup")}
@@ -189,7 +199,6 @@ func(r Runtime)RunOwner(ctx context.Context,start Startup)error{
     }
     target:=ProfileTarget(p)
     if err:=ValidateTarget(target);err!=nil{return err}
-    secret,err:=DatabasePassword(ctx,start.Account,r.Namespace,start.Enroll,saved,target.ApprovalMode());if err!=nil{return err}
     var approved trustDecision
     var approvedFingerprint string
     prompt:=func(ctx context.Context,t Target,fingerprint string)trustDecision{
@@ -197,7 +206,21 @@ func(r Runtime)RunOwner(ctx context.Context,start Startup)error{
         approved=confirmTransport(ctx,start.Account,t,fingerprint,saved);approvedFingerprint=fingerprint
         return approved
     }
-    db,selected,err:=r.openStartup(ctx,&start,p,secret,prompt)
+    var db *sql.DB
+    var selected janus.Profile
+    var secret []byte
+    var err error
+    if start.Enroll{
+        err=Enroll(ctx,start.Account,r.Namespace,saved,func(candidate []byte)error{
+            var loginErr error
+            db,selected,loginErr=r.openStartup(ctx,&start,p,candidate,prompt)
+            return loginErr
+        },target.ApprovalMode())
+        if err!=nil&&db!=nil{db.Close()}
+    }else{
+        secret,err=DatabasePassword(ctx,start.Account,r.Namespace,false,saved,target.ApprovalMode());if err!=nil{return err}
+        db,selected,err=r.openStartup(ctx,&start,p,secret,prompt)
+    }
     if err==nil&&start.SelectDatabase{
         selected,err=r.saveAuthenticatedProfile(start,selected)
         if err==nil{
@@ -219,6 +242,9 @@ func(r Runtime)RunOwner(ctx context.Context,start Startup)error{
         // physical connection. The reusable owner never has a default schema.
         conn,err:=db.Conn(ctx);if err!=nil{return connectionError(target,err)}
         err=useMySQL(ctx,conn,initial);conn.Close();if err!=nil{return err}
+    }
+    if start.Input==credentialinput.TTY{
+        if _,err=syscall.Setsid();err!=nil{return errors.New("cannot detach authenticated database owner")}
     }
     p,err=r.saveAuthenticatedProfile(start,p);if err!=nil{return err}
     listener,err:=net.ListenUnix("unix",&net.UnixAddr{Name:start.Socket,Net:"unix"});if err!=nil{return err};defer listener.Close();defer os.Remove(start.Socket)

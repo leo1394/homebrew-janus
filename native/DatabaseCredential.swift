@@ -39,13 +39,9 @@ private func confirmMySQLTransport(_ request: [String: String], _ binding: Strin
         guard value.utf8.count == 64, value.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { fail("invalid certificate fingerprint") }
     }
     guard previous.isEmpty || !fingerprint.isEmpty && previous != fingerprint else { fail("invalid transport change") }
-    _ = NSApplication.shared
-    NSApp.setActivationPolicy(.accessory)
-    let dialog = NSAlert()
-    dialog.alertStyle = .warning
     let plain = fingerprint.isEmpty
     let engine = request["provider"] == "postgresql" ? "PostgreSQL" : "MySQL"
-    dialog.messageText = plain ? localized("\(engine) encryption unavailable", "\(engine) 连接无法加密") :
+    let title = plain ? localized("\(engine) encryption unavailable", "\(engine) 连接无法加密") :
         (previous.isEmpty ? localized("Cannot verify \(engine) server identity", "无法验证 \(engine) 服务器身份") : localized("\(engine) server certificate changed", "\(engine) 服务器证书已更换"))
     // Trust changes still require the actual server address.
     var details = (mysqlDeviceName(request).map { $0 + "\n" } ?? "") + binding + "\n\n"
@@ -57,6 +53,17 @@ private func confirmMySQLTransport(_ request: [String: String], _ binding: Strin
         if !previous.isEmpty { details += localized("\n\nPrevious SHA-256\n", "\n\n原 SHA-256\n") + previous.uppercased() }
     }
     details += localized("\n\nOnce applies to this connection and its shared sessions. Remember saves this choice for this device after a successful login.", "\n\n仅本次适用于当前连接及其共享会话。选择记住后，登录成功才会为此设备保存该设置。")
+    if request["input"] == "tty" {
+        let choice = try CredentialTerminal(parent: parent).choice(title + "\n" + details, allowed: ["once", "remember"])
+        _ = try checkedMigrationParent(parent, team, expectedIdentifier: "com.janus.ai.confidential.cli")
+        FileHandle.standardOutput.write(Data(choice.utf8))
+        exit(0)
+    }
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    let dialog = NSAlert()
+    dialog.alertStyle = .warning
+    dialog.messageText = title
     dialog.informativeText = details
     dialog.addButton(withTitle: localized("Cancel", "取消"))
     dialog.addButton(withTitle: plain ? localized("Connect Once", "仅本次允许明文") : localized("Trust Once", "仅本次信任"))
@@ -89,7 +96,7 @@ func runDatabaseCredential() -> Never {
         let data = FileHandle.standardInput.readData(ofLength: 8193)
         guard data.count <= 8192,
               let request = try JSONSerialization.jsonObject(with: data) as? [String: String],
-              Set(request.keys).isSubset(of: ["accountId", "host", "user", "port", "operation", "namespace", "tlsMode", "provider", "environment", "iamNamespace", "legacyIAMDelete", "websiteOrigin", "browser", "candidateAccountId", "sqlDatabase", "sqlTask", "sqlIdleMinutes", "sqlAccess", "fingerprint", "previousFingerprint", "deviceName", "deviceID", "targetDatabase"]),
+              Set(request.keys).isSubset(of: ["input", "accountId", "host", "user", "port", "operation", "namespace", "tlsMode", "provider", "environment", "iamNamespace", "legacyIAMDelete", "websiteOrigin", "browser", "candidateAccountId", "sqlDatabase", "sqlTask", "sqlIdleMinutes", "sqlAccess", "fingerprint", "previousFingerprint", "deviceName", "deviceID", "targetDatabase"]),
               let account = request["accountId"], account.range(of: "^account:[a-f0-9]{32}$", options: .regularExpression) != nil,
               let host = request["host"], host.range(of: "^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$", options: .regularExpression) != nil,
               let user = request["user"], !user.isEmpty, user.utf8.count <= 254, user.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }),
@@ -124,6 +131,9 @@ func runDatabaseCredential() -> Never {
         let kind = isWebsite ? localized("Website", "网站") : (isCLI ? "CLI IAM" : isPostgres ? "PostgreSQL" : "MySQL")
         let tlsMode = request["tlsMode"] ?? "verify"
         guard ["verify", "disabled"].contains(tlsMode) || ((provider == "mysql" || isPostgres) && ["auto", "pinned"].contains(tlsMode)) else { fail("invalid TLS mode") }
+        let input = request["input"] ?? "gui"
+        guard ["gui", "tty", "unavailable"].contains(input), !isWebsite || input == "gui" else { fail("invalid credential input") }
+        if input == "unavailable" && (operation == "transport" || operation == "enroll") { credentialInputFailure(.unavailable) }
         if operation == "transport" {
             guard provider == "mysql" || isPostgres, tlsMode == "auto", request["fingerprint"] != nil, request["previousFingerprint"] != nil else { fail("invalid transport request") }
             try confirmMySQLTransport(request, user + "@" + host.lowercased() + ":" + port + databaseSuffix, parent, team)
@@ -146,10 +156,12 @@ func runDatabaseCredential() -> Never {
         let websiteTransportNotice = isWebsite && websiteOrigin.hasPrefix("http://") ? localized("\nHTTP: this website connection is not encrypted.", "\nHTTP：此网站连接未加密。") : ""
         let websiteNotice = isWebsite ? localized("\nBrowser: \(browser.isEmpty ? "Janus" : browser)\nAction: fill this website only. Website login is not yet verified.", "\n浏览器：\(browser.isEmpty ? "Janus" : browser)\n操作：仅填写此网站。尚未验证网站登录。") : ""
         phase = "keychain_open"
-        let keychain = try loginKeychain()
-        _ = NSApplication.shared
-        installDialogEditingMenu()
-        NSApp.setActivationPolicy(.accessory)
+        let keychain = try credentialKeychain(terminal: input != "gui")
+        if input == "gui" {
+            _ = NSApplication.shared
+            installDialogEditingMenu()
+            NSApp.setActivationPolicy(.accessory)
+        }
         if operation == "confirm" {
             guard isWebsite, authorize(localized("Confirm you successfully signed in to \(websiteOrigin) as \(user). Select the tested credential; retain the previous item.", "确认你已以 \(user) 成功登录 \(websiteOrigin)。选用测试过的凭据，并保留旧条目。"), parent: parent) else { exit(2) }
             phase = "caller_validation"
@@ -202,42 +214,63 @@ func runDatabaseCredential() -> Never {
             })
         } else {
             guard operation == "enroll" else { fail("database credential is missing; explicit recovery required") }
-            let dialog = NSAlert()
-            dialog.icon = isWebsite ? NSImage(systemSymbolName: "globe", accessibilityDescription: "Website") : isCLI ? NSWorkspace.shared.icon(forFile: "/System/Applications/Utilities/Terminal.app") : isPostgres ? NSImage(systemSymbolName: "cylinder", accessibilityDescription: "PostgreSQL") : NSImage(data: Data(base64Encoded: mysqlDialogIconData)!)
-            dialog.messageText = localized("Janus Confidential CLI - Save confidentially", "Janus Confidential CLI - 安全保存")
-            let targetText = isCLI ? "\(kind) · https://\(host)\n" + localized("Environment: \(environment) · Account: \(user)", "环境：\(environment) · 账号：\(user)") : "\(kind) · \(deviceName ?? binding)"
-            dialog.informativeText = targetText + "\n\n" + (isCLI ? localized("The password is saved only in macOS Keychain. The account is registered after sign-in verification.", "密码仅保存在 macOS 钥匙串，登录验证成功后登记账户。") : localized("The password is saved only in macOS Keychain. The device is registered after connection verification.", "密码仅保存在 macOS 钥匙串，连接验证成功后登记设备。"))
-            if isWebsite { dialog.informativeText = "\(websiteOrigin)\n\(user)\n\n" + localized("Save in macOS Keychain. Website login remains unverified; submit only on the approved website.", "保存到 macOS 钥匙串。网站登录尚未验证；请仅在批准的网站提交。") + websiteTransportNotice }
-            if isPostgres { dialog.informativeText += localized("\nThe local Agent can read permitted tables in this database.", "\n本机 Agent 可读取当前数据库中获准访问的表。") }
-            dialog.informativeText += transportNotice
-            dialog.addButton(withTitle: localized("Save", "保存"));dialog.addButton(withTitle: localized("Cancel", "取消"))
-            dialog.buttons[0].keyEquivalent = "\r";dialog.buttons[0].bezelColor = .systemBlue
-            let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-            field.placeholderString = localized("Enter password", "密码")
-            dialog.accessoryView = field;dialog.window.initialFirstResponder = field
-            NSApp.activate(ignoringOtherApps: true)
-            let deadline = Date(timeIntervalSinceNow: 180)
-            let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
-                if getppid() != parent || Date() > deadline { field.stringValue = "";NSApp.abortModal();dialog.window.orderOut(nil) }
+            if input == "tty" {
+                var details = kind + " · " + binding + databaseSuffix + transportNotice
+                if isPostgres { details += localized("\nThe local Agent can read permitted tables in this database.", "\n本机 Agent 可读取当前数据库中获准访问的表。") }
+                if provider == "mysql" { details += localized("\nThe local Agent can read all tables accessible to this account.", "\n本机 Agent 可读取该 MySQL 账户可访问的所有库表。") }
+                details += localized("\nSave in macOS Keychain after login verification.", "\n登录验证成功后保存到 macOS 钥匙串。")
+                secret = try CredentialTerminal(parent: parent).password(details)
+            } else {
+                let dialog = NSAlert()
+                dialog.icon = isWebsite ? NSImage(systemSymbolName: "globe", accessibilityDescription: "Website") : isCLI ? NSWorkspace.shared.icon(forFile: "/System/Applications/Utilities/Terminal.app") : isPostgres ? NSImage(systemSymbolName: "cylinder", accessibilityDescription: "PostgreSQL") : NSImage(data: Data(base64Encoded: mysqlDialogIconData)!)
+                dialog.messageText = localized("Janus Confidential CLI - Save confidentially", "Janus Confidential CLI - 安全保存")
+                let targetText = isCLI ? "\(kind) · https://\(host)\n" + localized("Environment: \(environment) · Account: \(user)", "环境：\(environment) · 账号：\(user)") : "\(kind) · \(deviceName ?? binding)"
+                dialog.informativeText = targetText + "\n\n" + (isCLI ? localized("The password is saved only in macOS Keychain. The account is registered after sign-in verification.", "密码仅保存在 macOS 钥匙串，登录验证成功后登记账户。") : localized("The password is saved only in macOS Keychain. The device is registered after connection verification.", "密码仅保存在 macOS 钥匙串，连接验证成功后登记设备。"))
+                if isWebsite { dialog.informativeText = "\(websiteOrigin)\n\(user)\n\n" + localized("Save in macOS Keychain. Website login remains unverified; submit only on the approved website.", "保存到 macOS 钥匙串。网站登录尚未验证；请仅在批准的网站提交。") + websiteTransportNotice }
+                if isPostgres { dialog.informativeText += localized("\nThe local Agent can read permitted tables in this database.", "\n本机 Agent 可读取当前数据库中获准访问的表。") }
+                dialog.informativeText += transportNotice
+                dialog.addButton(withTitle: localized("Save", "保存"));dialog.addButton(withTitle: localized("Cancel", "取消"))
+                dialog.buttons[0].keyEquivalent = "\r";dialog.buttons[0].bezelColor = .systemBlue
+                let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+                field.placeholderString = localized("Enter password", "密码")
+                dialog.accessoryView = field;dialog.window.initialFirstResponder = field
+                NSApp.activate(ignoringOtherApps: true)
+                let deadline = Date(timeIntervalSinceNow: 180)
+                let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
+                    if getppid() != parent || Date() > deadline { field.stringValue = "";NSApp.abortModal();dialog.window.orderOut(nil) }
+                }
+                RunLoop.main.add(timer, forMode: .modalPanel);defer { timer.invalidate() }
+                guard dialog.runModal() == .alertFirstButtonReturn, getppid() == parent else { field.stringValue = "";exit(2) }
+                secret = Data(field.stringValue.utf8);field.stringValue = ""
             }
-            RunLoop.main.add(timer, forMode: .modalPanel);defer { timer.invalidate() }
-            guard dialog.runModal() == .alertFirstButtonReturn, getppid() == parent else { field.stringValue = "";exit(2) }
-            secret = Data(field.stringValue.utf8);field.stringValue = ""
             guard !secret.isEmpty, secret.count <= 16384, !secret.contains(0) else { fail("invalid database password") }
             phase = "caller_validation"
             _ = try checkedMigrationParent(parent, team, expectedIdentifier: "com.janus.ai.confidential.cli")
+            if input == "tty" {
+                // Only a one-byte verification result travels back from the
+                // signed owner. EOF, denial and parent exit leave no item.
+                var channel = stat()
+                guard fstat(3, &channel) == 0, channel.st_mode & S_IFMT == S_IFIFO else { fail("missing verification channel") }
+                FileHandle.standardOutput.write(secret)
+                FileHandle.standardOutput.closeFile()
+                var result: UInt8 = 0
+                guard Darwin.read(3, &result, 1) == 1, result == 1 else { secret.resetBytes(in: 0..<secret.count); exit(2) }
+                _ = try checkedMigrationParent(parent, team, expectedIdentifier: "com.janus.ai.confidential.cli")
+            }
             let attributes: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service, kSecAttrAccount as String: binding,
                 kSecAttrLabel as String: "Janus \(kind) password", kSecValueData as String: secret,
                 kSecAttrAccess as String: try makeAccess(), kSecUseKeychain as String: keychain]
             phase = "item_save"
             try checked(SecItemAdd(attributes as CFDictionary, nil))
+            if input == "tty" { secret.resetBytes(in: 0..<secret.count); exit(0) }
         }
         _ = try checkedMigrationParent(parent, team, expectedIdentifier: "com.janus.ai.confidential.cli")
         if isWebsite && operation == "read" { try checkedWebsiteBrowser(parent, browser) }
         FileHandle.standardOutput.write(secret)
         exit(0)
-    } catch {
+    } catch let error as CredentialInputError { credentialInputFailure(error) }
+    catch {
         let failure = error as NSError
         if failure.domain == "JanusAuthorization" { exit(2) }
         let status = failure.domain == NSOSStatusErrorDomain ? " " + String(failure.code) : ""

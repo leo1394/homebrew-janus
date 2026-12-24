@@ -79,9 +79,18 @@ number, make and model when available. Android profiles also include the API lev
 security patch date and CPU architecture. Paired iPhones may report the last
 version known to Xcode even when offline.
 .TP
-.B spawn USER@HOST [-p PORT]
+.B --input auto|gui|tty
+Select new password input for spawn, connect, rotate or credential.
+Auto uses a local desktop dialog or the foreground terminal in SSH and headless sessions.
+TTY requires a private interactive terminal. Enter the new password twice within 180 seconds with echo off.
+Verify host keys and certificate fingerprints independently. Cancel with Ctrl-C.
+Passwords cannot be supplied by flags, environment variables or stdin pipes.
+The login Keychain must be unlocked. Existing approval requirements remain in effect.
+Website passwords and MFA codes still require the native UI.
+.TP
+.B spawn [--input auto|gui|tty] USER@HOST [-p PORT]
 Register a device or connect to its existing profile. Port defaults to 22.
-Passwords are entered in native UI and saved to Keychain. SSH arguments are passed directly; Janus Confidential CLI reserves master control (-M, -S, -O).
+Passwords are saved to Keychain. SSH arguments are passed directly; Janus Confidential CLI reserves master control (-M, -S, -O).
 New SSH devices are saved only after authentication and a successful master check.
 Failed reconnects preserve existing profiles. A password saved in Keychain can remain after a failed login.
 .TP
@@ -117,7 +126,7 @@ Agent sessions reuse a connected owner for sql.inspect and restricted sql.query
 only in the selected connected database and selected schema (default public).
 .TP
 .B spawn mysql USER@HOST [-p 3306] [-d NAME|--database NAME] [--ca FILE] [--tls auto|verify|disabled] [--no-client]
-New devices verify TLS first. Auto asks for native confirmation before trusting
+New devices verify TLS first. Auto asks for confirmation before trusting
 a server certificate fingerprint or allowing plaintext if TLS is unavailable.
 Verify the SHA-256 fingerprint independently. Remember saves the decision after
 successful login. Saved devices reuse their settings. Explicit --tls auto tries
@@ -177,7 +186,7 @@ and preservation of previous credentials are unchanged.
 .TP
 .B credential --rotate [ID|NAME]
 Accept an account or device ID/name. PostgreSQL and MySQL devices resolve to their linked account.
-For SSH and Agent devices, enroll a separate SSH credential using native UI. Verify it using a
+For SSH and Agent devices, enroll a separate SSH credential. Verify it using a
 separate SSH master before switching the saved credential reference. Preserve
 the old Keychain item and active sessions. Failed attempts do not change the
 selection; an unselected staged Keychain item may remain. Recovered records
