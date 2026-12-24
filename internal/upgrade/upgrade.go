@@ -9,11 +9,13 @@ import (
     "io"
     "os"
     "os/exec"
+    "os/signal"
     "path/filepath"
     "regexp"
     "runtime"
     "strconv"
     "strings"
+    "syscall"
     "time"
 
     "github.com/spf13/cobra"
@@ -52,14 +54,16 @@ func ownership(executable string)(target,error){
     resolved,err:=filepath.EvalSymlinks(executable);if err!=nil{return target{},err}
     if runtime.GOOS=="linux"{return ubuntuTarget(resolved)}
     if strings.Contains(resolved,"/Cellar/") {
-        brew,err:=exec.LookPath("brew");if err!=nil{return target{},errors.New("Homebrew executable unavailable; use brew upgrade janus manually")}
+        brew,err:=exec.LookPath("brew");if err!=nil{return target{},errors.New("Homebrew executable unavailable; restore brew on PATH and rerun janus upgrade")}
         ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second);defer cancel()
-        output,err:=brewCommand(ctx,brew,"list","--full-name","--formula").Output();if err!=nil{return target{},fmt.Errorf("cannot determine Homebrew ownership: %w",commandError(ctx,err))}
-        for _,formula:=range strings.Fields(string(output)){
-            if formula!="janus"&&!strings.HasSuffix(formula,"/janus"){continue}
-            cellar,err:=brewCommand(ctx,brew,"--cellar",formula).Output();if err!=nil{return target{},fmt.Errorf("cannot determine Homebrew ownership: %w",commandError(ctx,err))}
-            base:=strings.TrimSpace(string(cellar))+string(os.PathSeparator)
-            if strings.HasPrefix(resolved,base){return target{brew:brew,formula:formula},nil}
+        // Read the installed keg's receipt without resolving or adding a remote tap.
+        cellar,err:=brewCommand(ctx,brew,"--cellar").Output();if err!=nil{return target{},fmt.Errorf("cannot determine Homebrew ownership: %w",commandError(ctx,err))}
+        root,err:=filepath.EvalSymlinks(strings.TrimSpace(string(cellar)));if err!=nil{return target{},fmt.Errorf("cannot determine Homebrew ownership: %w",err)}
+        keg:=filepath.Dir(filepath.Dir(resolved))
+        if filepath.IsAbs(root)&&filepath.Dir(keg)==filepath.Join(root,"janus")&&resolved==filepath.Join(keg,"bin","janus"){
+            f,err:=os.Open(filepath.Join(keg,"INSTALL_RECEIPT.json"));if err!=nil{return target{},fmt.Errorf("cannot determine Homebrew ownership: %w",err)}
+            defer f.Close()
+            if tap:=receiptTap(io.LimitReader(f,1<<20));officialTap(tap){return target{brew:brew,formula:tap+"/janus"},nil}
         }
         return target{},errors.New("ambiguous Homebrew ownership; upgrade using the owning package manager")
     }
@@ -74,7 +78,10 @@ func ownership(executable string)(target,error){
     script:=filepath.Join(prefix,"share","janus","install.sh")
     return target{prefix:prefix,script:script},nil
 }
+const ubuntuCLI="/usr/local/bin/janus"
+
 type dependencies struct {
+    elevate func(string,[]string,[]string)error
     plugins []Plugin
     version string
     fetch func(context.Context,string)([]byte,error)
@@ -84,14 +91,17 @@ type dependencies struct {
     run func(*exec.Cmd)error
     output func(*exec.Cmd)([]byte,error)
     lookPath func(string)(string,error)
+    bottle func(context.Context,string,string,io.Writer)(string,func(),error)
     prepare func(context.Context,string,io.Writer)(string,func(),error)
 }
 func Command(plugins ...Plugin)*cobra.Command{
-    return command(dependencies{plugins:plugins,version:metadata.Version,fetch:download.Metadata,executable:os.Executable,owner:ownership,interactive:func()bool{return term.IsTerminal(int(os.Stdin.Fd()))},run:func(c *exec.Cmd)error{return c.Run()},output:func(c *exec.Cmd)([]byte,error){return c.Output()},lookPath:exec.LookPath,prepare:prepareRelease})
+    d:=dependencies{plugins:plugins,version:metadata.Version,fetch:download.Metadata,executable:os.Executable,owner:ownership,interactive:func()bool{return term.IsTerminal(int(os.Stdin.Fd()))},run:func(c *exec.Cmd)error{return c.Run()},output:func(c *exec.Cmd)([]byte,error){return c.Output()},lookPath:exec.LookPath,prepare:prepareRelease,bottle:prepareBottle}
+    if runtime.GOOS=="linux"&&os.Geteuid()!=0{d.elevate=syscall.Exec}
+    return command(d)
 }
 func command(d dependencies)*cobra.Command{
     var yes bool
-    cmd:=&cobra.Command{Use:"upgrade",Short:"Upgrade Janus Core and all installed plugins together.",Long:"Check GitHub's latest stable release over HTTPS. One confirmation (or --yes) covers Core and installed plugins. Missing plugins are never installed. Rerun to finish pending plugins even when Core is current. Finish active approval sessions first. On Ubuntu, Janus requests administrator authorization to update installed services. Homebrew installations refresh only the owning tap when its Janus Formula is behind. Standalone installs use the checksum-verified target release and update helpers, manuals and completions together. Manually installed PREFIX/bin/janus binaries can initialize installer metadata after confirmation. Source builds require a manual rebuild. No implicit downgrade; non-interactive input never approves an update.",Args:cobra.NoArgs,Example:"  janus upgrade\n  janus upgrade --yes"}
+    cmd:=&cobra.Command{Use:"upgrade",Short:"Upgrade Janus Core and all installed plugins together.",Long:"Check GitHub's latest stable release over HTTPS. One confirmation (or --yes) covers Core and installed plugins. Missing plugins are never installed. Rerun to finish pending plugins even when Core is current. Finish active approval sessions first. On Ubuntu, Janus checks for updates first and requests administrator authorization in the same terminal only when an update is available. Homebrew installations use a verified release bottle without updating taps. Standalone installs use the checksum-verified target release and update helpers, manuals and completions together. Manually installed PREFIX/bin/janus binaries can initialize installer metadata after confirmation. Source builds require a manual rebuild. No implicit downgrade; non-interactive input never approves an update.",Args:cobra.NoArgs,Example:"  janus upgrade\n  janus upgrade --yes"}
     cmd.Flags().BoolVar(&yes,"yes",false,"Approve an available upgrade without an interactive prompt")
     cmd.RunE=func(cmd *cobra.Command,args []string)error{
         data,next,err:=latest(cmd.Context(),d.fetch);if err!=nil{return err}
@@ -100,6 +110,18 @@ func command(d dependencies)*cobra.Command{
         plan,err:=pendingPlugins(d.plugins,next);if err!=nil{return err}
         if ordering==0&&len(plan)==0{fmt.Fprintf(cmd.OutOrStdout(),"Congrats! You're already on the latest version of janus (which is v%s)\n",next);return nil}
         executable,err:=d.executable();if err!=nil{return err}
+        // Do read-only checks as the caller. Only the installed CLI may
+        // continue via sudo. It rechecks the release and plugins as root and
+        // owns the single confirmation, downloads and installation.
+        if d.elevate!=nil{
+            if executable!=ubuntuCLI{return errors.New("unsupported Ubuntu installation; expected provisioned /usr/local/bin/janus")}
+            if !d.interactive(){return errors.New("update available; run janus upgrade in an interactive terminal for administrator authorization")}
+            if err:=cmd.Context().Err();err!=nil{return err}
+            fmt.Fprintf(cmd.ErrOrStderr(),"Janus v%s is available. Administrator authorization is required to continue.\n",next)
+            args:=[]string{"/usr/bin/sudo","--",ubuntuCLI,"upgrade"}
+            if yes{args=append(args,"--yes")}
+            return d.elevate(args[0],args,os.Environ())
+        }
         var destination target
         if ordering<0{
             destination,err=d.owner(executable);if err!=nil{return err}
@@ -126,9 +148,7 @@ func command(d dependencies)*cobra.Command{
     return cmd
 }
 func describeCore(cmd *cobra.Command,d dependencies,destination target,next string)error{
-    if destination.brew!=""{
-        if err:=checkFormula(cmd.Context(),destination,next,d.output,cmd.OutOrStdout());err!=nil{return err}
-    }
+    if destination.brew!=""&&destination.formula!=janusTap+"/janus"&&destination.formula!=legacyJanusTap+"/janus"{return errors.New("ambiguous Homebrew ownership: expected an official Janus Formula")}
     fmt.Fprintf(cmd.OutOrStdout(),"v%s is out! You're currently on v%s.\n",next,d.version)
     if destination.ubuntu{fmt.Fprintf(cmd.OutOrStdout(),"Method: Ubuntu (Janus and installed services), target v%s\n",next);return nil}
     if destination.brew!=""{fmt.Fprintf(cmd.OutOrStdout(),"Method: Homebrew (%s), target v%s\n",destination.formula,next)}else{fmt.Fprintf(cmd.OutOrStdout(),"Method: standalone (%s), target v%s\n",destination.prefix,next);if destination.adopt{fmt.Fprintln(cmd.OutOrStdout(),"Initialize standalone installation metadata at this prefix.")}}
@@ -143,10 +163,16 @@ func installCore(cmd *cobra.Command,d dependencies,destination target,next strin
         return installUbuntu(cmd.Context(),payload,next)
     }
     if destination.brew!=""{
-        available,err:=brewVersion(cmd.Context(),destination,d.output);if err!=nil{return err};if available!=next{return errors.New("Homebrew Formula target changed; rerun upgrade for a new confirmation")}
+        bottle,cleanup,err:=d.bottle(cmd.Context(),next,strings.TrimSuffix(destination.formula,"/janus"),cmd.ErrOrStderr());if err!=nil{return fmt.Errorf("prepare Homebrew bottle: %w",err)};defer cleanup()
+        interrupted,stop:=signal.NotifyContext(installCtx,os.Interrupt,syscall.SIGTERM);defer stop()
         var cancel context.CancelFunc
-        installCtx,cancel=context.WithTimeout(installCtx,10*time.Minute);defer cancel()
-        update=brewCommand(installCtx,destination.brew,"upgrade","--formula",destination.formula)
+        installCtx,cancel=context.WithTimeout(interrupted,10*time.Minute);defer cancel()
+        fmt.Fprintln(cmd.OutOrStdout(),"==> Installing the verified local bottle. Homebrew may download its package index if it is missing.")
+        // brew install upgrades an existing linked keg from the local bottle.
+        update=brewCommand(installCtx,destination.brew,"install","--formula",bottle)
+        // A timeout must also stop children such as Git and curl.
+        update.SysProcAttr=&syscall.SysProcAttr{Setpgid:true}
+        update.Cancel=func()error{return syscall.Kill(-update.Process.Pid,syscall.SIGKILL)}
     }else{
         if d.prepare!=nil{
             payload,cleanup,err:=d.prepare(cmd.Context(),next,cmd.ErrOrStderr());if err!=nil{return fmt.Errorf("prepare upgrade: %w; installation unchanged",err)};defer cleanup()
@@ -154,9 +180,28 @@ func installCore(cmd *cobra.Command,d dependencies,destination target,next strin
         }else{update=exec.CommandContext(cmd.Context(),"/bin/bash",destination.script,"--version",next,"--prefix",destination.prefix)}
     }
     update.Stdout=cmd.OutOrStdout();update.Stderr=cmd.ErrOrStderr()
-    if err:=d.run(update);err!=nil{return fmt.Errorf("upgrade failed: %w; inspect the installation before retrying",commandError(installCtx,err))}
-    ctx,cancel:=context.WithTimeout(cmd.Context(),15*time.Second);defer cancel()
-    if destination.brew!=""{prefix,err:=d.output(brewCommand(ctx,destination.brew,"--prefix",destination.formula));if err!=nil{return fmt.Errorf("post-upgrade Formula lookup failed: %w",commandError(ctx,err))};*verify=filepath.Join(strings.TrimSpace(string(prefix)),"bin","janus")}
+    if err:=d.run(update);err!=nil{
+        failure:=commandError(installCtx,err)
+        // brew may fail after linking the new keg. Probe its own prefix with
+        // a fresh deadline, but never assume success or replay an installation.
+        if destination.brew!=""&&!errors.Is(failure,context.Canceled)&&cmd.Context().Err()==nil{
+            if verifyCore(cmd.Context(),d,destination,next,verify)==nil{
+                return fmt.Errorf("Homebrew did not finish, but Janus Core v%s was verified at %s: %w",next,*verify,failure)
+            }
+        }
+        return fmt.Errorf("upgrade failed: %w; inspect the installation before retrying",failure)
+    }
+    return verifyCore(cmd.Context(),d,destination,next,verify)
+}
+func verifyCore(parent context.Context,d dependencies,destination target,next string,verify *string)error{
+    ctx,cancel:=context.WithTimeout(parent,15*time.Second);defer cancel()
+    if destination.brew!=""{
+        prefix,err:=d.output(brewCommand(ctx,destination.brew,"--prefix"))
+        if err!=nil{return fmt.Errorf("post-upgrade Formula lookup failed: %w",commandError(ctx,err))}
+        dir:=strings.TrimSpace(string(prefix))
+        if !filepath.IsAbs(dir){return errors.New("post-upgrade Formula lookup returned an invalid prefix")}
+        *verify=filepath.Join(dir,"opt","janus","bin","janus")
+    }
     output,err:=d.output(exec.CommandContext(ctx,*verify,"version"));if err!=nil{return fmt.Errorf("post-upgrade verification failed: %w",commandError(ctx,err))}
     if err:=verifyVersionOutput(string(output),next);err!=nil{return err}
     return nil

@@ -51,14 +51,15 @@ func TestUpgradeInstalledPlugins(t *testing.T){
         exe:="/fixture/bin/janus"
         if tc.core==next{d.owner=func(string)(target,error){t.Fatal("unexpected Core reinstall");return target{},nil}}
         if tc.problem=="brew"{
-            exe="/updated/bin/janus"
-            d.owner=func(string)(target,error){return target{brew:"/fixture/brew",formula:"owner/tap/janus"},nil}
+            exe="/updated/opt/janus/bin/janus"
+            d.bottle=func(context.Context,string,string,io.Writer)(string,func(),error){return "/fixture/janus.bottle.tar.gz",func(){},nil}
+            d.owner=func(string)(target,error){return target{brew:"/fixture/brew",formula:janusTap+"/janus"},nil}
         }
         verified:=tc.core==next
         d.output=func(c *exec.Cmd)([]byte,error){
             if c.Path=="/fixture/brew"{
                 if c.Args[1]=="--prefix"{return []byte("/updated\n"),nil}
-                return []byte("{\"formulae\":[{\"full_name\":\"owner/tap/janus\",\"versions\":{\"stable\":\"1.2.0\"}}]}"),nil
+                t.Fatal(c.Args)
             }
             if c.Path!=exe||c.Args[1]!="version"{t.Fatal(c.Args)}
             if tc.problem=="verify"{return nil,errors.New("bad Core")}

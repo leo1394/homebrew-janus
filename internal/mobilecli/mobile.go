@@ -14,6 +14,7 @@ import (
     "strings"
     "time"
 
+    "github.com/leo1394/homebrew-janus/internal/download"
     "github.com/leo1394/homebrew-janus/internal/mobile"
     sqlite "github.com/leo1394/homebrew-janus/internal/mobilesqlite"
     "github.com/leo1394/homebrew-janus/internal/selector"
@@ -155,17 +156,8 @@ func install(cmd *cobra.Command,r *mobile.Runtime,c mobileapi.Call)error{
 
 func EnsureFerrie(ctx context.Context,r *mobile.Runtime)(string,error){
     if binary,e:=r.Tool("ferrie");e==nil{return binary,nil}
-    brew,e:=r.Tool("brew");if e!=nil{return "",errors.New("Ferrie is missing and Homebrew was not found; install Homebrew, then retry janus install")}
-    install,cancel:=context.WithTimeout(ctx,5*time.Minute);defer cancel()
-    if _,e=r.Run(install,brew,"install","--quiet","leo1394/ferrie/ferrie");e!=nil{
-        if ctx.Err()!=nil{return "",ctx.Err()}
-        if install.Err()!=nil{return "",errors.New("Ferrie dependency installation timed out; check Homebrew state with brew list ferrie before retrying")}
-        return "",fmt.Errorf("Ferrie dependency installation failed: %w; run brew install leo1394/ferrie/ferrie to inspect Homebrew diagnostics",e)
-    }
-    if binary,e:=r.Tool("ferrie");e==nil{return binary,nil}
-    prefix,e:=r.Run(install,brew,"--prefix","leo1394/ferrie/ferrie");if e!=nil{return "",errors.New("Ferrie installation finished but its location could not be resolved; run brew --prefix leo1394/ferrie/ferrie")}
-    location:=strings.TrimSpace(string(prefix));if !filepath.IsAbs(location)||strings.ContainsAny(location,"\r\n\x00"){return "",errors.New("Homebrew returned an invalid Ferrie installation path")}
-    binary:=filepath.Join(location,"bin","ferrie");info,e:=os.Stat(binary);if e!=nil||!info.Mode().IsRegular()||info.Mode()&0111==0{return "",errors.New("Ferrie executable is unavailable after dependency installation; run brew reinstall leo1394/ferrie/ferrie")}
+    binary,e:=download.Ferrie(ctx)
+    if e!=nil{return "",fmt.Errorf("Ferrie dependency download failed: %w",e)}
     return binary,nil
 }
 

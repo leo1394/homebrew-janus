@@ -6,7 +6,6 @@ import (
     "errors"
     "os"
     "os/exec"
-    "path/filepath"
     "github.com/leo1394/homebrew-janus/internal/metadata"
     "io"
     "strings"
@@ -60,79 +59,144 @@ func TestUpgradeMetadataFailureNeverMeansLatest(t *testing.T){
     if err:=cmd.Execute();err==nil||!strings.Contains(err.Error(),"release check failed")||strings.Contains(out.String(),"latest version"){t.Fatal(out.String(),err)}
 }
 func TestHomebrewUpgrade(t *testing.T){
-    const formula="owner/tap/janus"
+    t.Setenv("HOMEBREW_NO_INSTALL_FROM_API","1")
+    t.Setenv("HOMEBREW_NO_INSTALL_UPGRADE","1")
+    t.Setenv("GIT_ALLOW_PROTOCOL","https")
+    const bottle="/fixture/janus-1.2.0.arm64_sonoma.bottle.tar.gz"
     for _,tc:=range []struct{
-        name,versions,problem,wantErr string
-        pulls,installs int
+        name,problem,wantErr string
+        installs int
     }{
-        {"local match","22","","",0,1},
-        {"behind","122","","",1,1},
-        {"still behind","11","","expected GitHub release",1,0},
-        {"ahead","3","","expected GitHub release",0,0},
-        {"changed after confirmation","23","","target changed",0,0},
-        {"wrong owner","2","wrong name","does not identify",0,0},
-        {"local edits","1","dirty","local changes",0,0},
-        {"detached","1","detached","tracking",0,0},
-        {"timeout","1","timeout","timed out",1,0},
-        {"network","1","network","name resolution failed",1,0},
-        {"cancel","2","decline","",0,0},
+        {"local bottle","","",1},
+        {"original tap","legacy","",1},
+        {"timeout after linking","linked","Janus Core v1.2.0 was verified at /fixture/opt/janus/bin/janus",1},
+        {"timeout before linking","old","upgrade failed: timed out",1},
+        {"invalid prefix after failure","bad prefix","upgrade failed: timed out",1},
+        {"interrupted installation","interrupted","context canceled",1},
+        {"wrong owner","wrong name","ambiguous Homebrew ownership",0},
+        {"checksum failure","invalid","prepare Homebrew bottle",0},
+        {"cancel","decline","",0},
     }{t.Run(tc.name,func(t *testing.T){
-        dir:=t.TempDir()
-        if err:=os.Mkdir(filepath.Join(dir,".git"),0700);err!=nil{t.Fatal(err)}
         d:=testDependencies("1.0.0","1.2.0")
+        formula:=janusTap+"/janus";if tc.problem=="legacy"{formula=legacyJanusTap+"/janus"};if tc.problem=="wrong name"{formula="other/tap/janus"}
         d.owner=func(string)(target,error){return target{brew:"/fixture/brew",formula:formula},nil}
-        checks,pulls,installs:=0,0,0
+        installs,prepared,cleaned:=0,0,0
+        d.bottle=func(_ context.Context,next,tap string,_ io.Writer)(string,func(),error){
+            if next!="1.2.0"||tap+"/janus"!=formula{t.Fatal(next,tap)}
+            if tc.problem=="invalid"{return "",nil,errors.New("checksum mismatch")}
+            prepared++
+            return bottle,func(){cleaned++},nil
+        }
         checkBrew:=func(c *exec.Cmd){
             t.Helper()
             if c.Args[0]!="/fixture/brew"{t.Fatal(c.Args)}
-            for _,key:=range []string{"HOMEBREW_NO_AUTO_UPDATE=1","HOMEBREW_NO_INSTALL_FROM_API=1"}{
-                if !strings.Contains("\n"+strings.Join(c.Env,"\n")+"\n","\n"+key+"\n"){t.Fatal("missing",key)}
+            env:="\n"+strings.Join(c.Env,"\n")+"\n"
+            for _,key:=range []string{"HOMEBREW_NO_INSTALL_FROM_API=","HOMEBREW_NO_INSTALL_UPGRADE=","GIT_ALLOW_PROTOCOL=https"}{
+                if strings.Contains(env,"\n"+key){t.Fatal("unexpected",key)}
+            }
+            for _,key:=range []string{"HOMEBREW_NO_AUTO_UPDATE=1","HOMEBREW_NO_INSTALL_CLEANUP=1","HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1","GIT_ALLOW_PROTOCOL="}{
+                if !strings.Contains(env,"\n"+key+"\n"){t.Fatal("missing",key)}
             }
         }
         d.run=func(c *exec.Cmd)error{
             checkBrew(c)
-            if strings.Join(c.Args[1:]," ")!="upgrade --formula "+formula{t.Fatal(c.Args)}
-            installs++;return nil
+            if strings.Join(c.Args[1:]," ")!="install --formula "+bottle||cleaned!=0{t.Fatal(c.Args)}
+            if c.SysProcAttr==nil||!c.SysProcAttr.Setpgid||c.Cancel==nil{t.Fatal("brew descendants can survive cancellation")}
+            installs++
+            switch tc.problem{
+            case "linked","old","bad prefix":return context.DeadlineExceeded
+            case "interrupted":return context.Canceled
+            }
+            return nil
         }
         d.output=func(c *exec.Cmd)([]byte,error){
-            if c.Args[0]=="git"{
-                if c.Dir!=dir||!strings.Contains(strings.Join(c.Env,"\n"),"GIT_ALLOW_PROTOCOL=https"){t.Fatal(c.Args,c.Dir)}
-                switch c.Args[1]{
-                case "status":
-                    if tc.problem=="detached"{return []byte("## HEAD (no branch)\n"),nil}
-                    status:="## main...origin/main [behind 1]\n"
-                    if tc.problem=="dirty"{status+=" M Formula/janus.rb\n"}
-                    return []byte(status),nil
-                case "pull":
-                    if !strings.Contains(strings.Join(c.Args," "),"--ff-only")||!strings.HasSuffix(strings.Join(c.Args," ")," origin main"){t.Fatal(c.Args)}
-                    pulls++
-                    if tc.problem=="timeout"{return nil,context.DeadlineExceeded}
-                    if tc.problem=="network"{return nil,&exec.ExitError{Stderr:[]byte("fatal: https://private-value@example.invalid/ Could not resolve host")}}
-                    return nil,nil
-                }
-            }
-            if c.Args[0]=="/fixture/bin/janus"&&c.Args[1]=="version"{
-                return []byte(metadata.DisplayName+" version 1.2.0 (2026-11-19)\n"+metadata.Repository+"\n"),nil
+            if c.Args[0]=="/fixture/opt/janus/bin/janus"&&c.Args[1]=="version"{
+                v:="1.2.0";if tc.problem=="old"{v="1.0.0"}
+                return []byte(metadata.DisplayName+" version "+v+" (2026-11-19)\n"+metadata.Repository+"\n"),nil
             }
             checkBrew(c)
-            switch strings.Join(c.Args[1:]," "){
-            case "--repo owner/tap":return []byte(dir+"\n"),nil
-            case "info --json=v2 --formula "+formula:
-                if checks>=len(tc.versions){t.Fatal("unexpected Formula check")}
-                v:="1."+tc.versions[checks:checks+1]+".0";checks++
-                name:=formula;if tc.problem=="wrong name"{name="another/tap/janus"}
-                return []byte(`{"formulae":[{"full_name":"`+name+`","versions":{"stable":"`+v+`"}}]}`),nil
-            case "--prefix "+formula:return []byte("/fixture\n"),nil
-            }
-            t.Fatal(c.Args);return nil,nil
+            if strings.Join(c.Args[1:]," ")!="--prefix"||tc.problem=="interrupted"{t.Fatal(c.Args)}
+            if tc.problem=="bad prefix"{return []byte("relative\n"),nil}
+            return []byte("/fixture\n"),nil
         }
         d.interactive=func()bool{return true}
         cmd:=command(d);cmd.SetOut(io.Discard);cmd.SetErr(io.Discard)
         if tc.problem=="decline"{cmd.SetArgs([]string{});cmd.SetIn(strings.NewReader("n\n"))}else{cmd.SetArgs([]string{"--yes"})}
         err:=cmd.Execute()
-        if err!=nil&&strings.Contains(err.Error(),"private-value"){t.Fatal("raw Git diagnostics leaked")}
-        if (err!=nil)!=(tc.wantErr!="")||err!=nil&&!strings.Contains(err.Error(),tc.wantErr)||checks!=len(tc.versions)||pulls!=tc.pulls||installs!=tc.installs{
-            t.Fatal(err,checks,pulls,installs)
+        if (err!=nil)!=(tc.wantErr!="")||err!=nil&&!strings.Contains(err.Error(),tc.wantErr)||prepared!=tc.installs||installs!=tc.installs||cleaned!=prepared{
+            t.Fatal(err,prepared,installs,cleaned)
         }
+    })}
+}
+
+func TestBottleSelection(t *testing.T){
+    const name="janus-1.2.0.arm64_sonoma.bottle.tar.gz"
+    line:=strings.Repeat("a",64)+"  "+name+"\n"
+    for _,bad:=range []string{"",line+line,strings.Replace(line,"1.2.0","1.2.1",1),strings.Replace(line,"arm64","../arm64",1)}{
+        if _,_,err:=bottleAsset([]byte(bad),"1.2.0",janusTap);err==nil{t.Fatal(bad)}
+    }
+    asset,digest,err:=bottleAsset([]byte("deadbeef  janus_1.2.0_darwin_arm64.tar.gz\n"+line),"1.2.0",janusTap)
+    if err!=nil||asset!=name||digest!=strings.Repeat("a",64){t.Fatal(asset,digest,err)}
+    legacy:=strings.Replace(name,"janus-","janus--",1)
+    manifest:=[]byte(line+strings.Repeat("b",64)+"  "+legacy+"\n")
+    for _,tc:=range []struct{tap,want string}{{janusTap,name},{legacyJanusTap,legacy},{"other/tap",""}}{
+        got,_,err:=bottleAsset(manifest,"1.2.0",tc.tap)
+        if got!=tc.want||(err==nil)!=(tc.want!=""){t.Fatal(tc.tap,got,err)}
+    }
+    if _,_,err=bottleAsset([]byte(line),"1.2.0",legacyJanusTap);err==nil{t.Fatal("cross-tap fallback")}
+    if err=verifyBottle([]byte("invalid"),"1.2.0",janusTap);err==nil{t.Fatal("invalid archive")}
+}
+
+func TestPublishedBottleDownload(t *testing.T){
+    v:=os.Getenv("JANUS_TEST_BOTTLE_DOWNLOAD")
+    if v==""{t.Skip("requires a published version and Homebrew")}
+    home:=os.Getenv("HOME")
+    t.Setenv("HOME",t.TempDir())
+    path,cleanup,err:=prepareBottle(t.Context(),v,legacyJanusTap,os.Stderr)
+    if err!=nil{t.Fatal(err)}
+    defer cleanup()
+    t.Setenv("HOME",home)
+    cmd:=brewCommand(t.Context(),"brew","install","--dry-run","--formula",path)
+    out,err:=cmd.CombinedOutput()
+    if err!=nil||!strings.Contains(string(out),"janus")||strings.Contains(string(out),"Cloning into"){t.Fatal(string(out),err)}
+}
+
+func TestUbuntuUpgradeAuthorization(t *testing.T){
+    const next="1.2.0"
+    for _,tc:=range []struct{
+        name,current,plugin,flag,wantArgs,wantError string
+    }{
+        {"current",next,next,"","",""},
+        {"newer","1.3.0","","","",""},
+        {"core","1.1.0","","","upgrade",""},
+        {"plugin only",next,"1.1.0","","upgrade",""},
+        {"both","1.1.0","1.1.0","--yes","upgrade --yes",""},
+        {"explicit false","1.1.0","","--yes=false","upgrade",""},
+        {"offline","1.1.0","","","","release check failed"},
+        {"unmanaged","1.1.0","","","","unsupported Ubuntu installation"},
+        {"no tty","1.1.0","","--yes","","interactive terminal"},
+        {"authorization unavailable","1.1.0","","","upgrade","authorization unavailable"},
+    }{t.Run(tc.name,func(t *testing.T){
+        d:=testDependencies(tc.current,next)
+        d.plugins=[]Plugin{{Name:"remote-approval",Installed:func()(string,error){return tc.plugin,nil}}}
+        if tc.name=="offline"{d.fetch=func(context.Context,string)([]byte,error){return nil,errors.New("offline")}}
+        if tc.name!="unmanaged"{d.executable=func()(string,error){return ubuntuCLI,nil}}
+        d.interactive=func()bool{return tc.name!="no tty"}
+        d.owner=func(string)(target,error){t.Fatal("privileged upgrade ran before authorization");return target{},nil}
+        calls:=0
+        d.elevate=func(path string,args,env []string)error{
+            calls++
+            if path!="/usr/bin/sudo"||strings.Join(args," ")!="/usr/bin/sudo -- /usr/local/bin/janus "+tc.wantArgs{t.Fatal(path,args)}
+            if tc.name=="authorization unavailable"{return errors.New(tc.name)}
+            return nil
+        }
+        cmd:=command(d)
+        var out bytes.Buffer
+        cmd.SetOut(&out);cmd.SetErr(&out);cmd.SetArgs([]string{})
+        if tc.flag!=""{cmd.SetArgs([]string{tc.flag})}
+        err:=cmd.Execute()
+        if (tc.wantError=="")!=(err==nil)||err!=nil&&!strings.Contains(err.Error(),tc.wantError){t.Fatal(err,out.String())}
+        if calls>1||(calls==1)!=(tc.wantArgs!=""){t.Fatal("authorization count",calls)}
+        if strings.Contains(out.String(),"[y/N]"){t.Fatal("duplicate confirmation before re-exec")}
     })}
 }

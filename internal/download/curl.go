@@ -67,6 +67,7 @@ func validURL(address string,redirect bool)bool{
     u,err:=url.Parse(address)
     if err!=nil||u.Scheme!="https"||u.User!=nil||u.Port()!=""||u.Fragment!=""{return false}
     if redirect{return strings.HasSuffix(u.Hostname(),".githubusercontent.com")}
+    if address==ferrieBase+"arm64"||address==ferrieBase+"amd64"{return true}
     return address==LatestURL||address==PluginURL()||strings.HasPrefix(address,metadata.Repository+"/releases/download/")
 }
 

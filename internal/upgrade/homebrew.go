@@ -1,25 +1,45 @@
 package upgrade
 
 import (
+    "archive/tar"
+    "bytes"
+    "compress/gzip"
     "context"
+    "debug/macho"
     "encoding/json"
     "errors"
     "fmt"
     "io"
     "os"
     "os/exec"
-    "os/signal"
     "path/filepath"
     "regexp"
+    "runtime"
     "strings"
-    "syscall"
     "time"
+
+    "github.com/leo1394/homebrew-janus/internal/download"
+    "github.com/leo1394/homebrew-janus/internal/metadata"
 )
 
-// Even read-only brew commands may refresh the global package index.
+const janusTap="leo1394/tap"
+const legacyJanusTap="leo1394/janus"
+
+func officialTap(tap string)bool{return tap==janusTap||tap==legacyJanusTap}
+
+// A local bottle needs neither tap updates nor a checkout of homebrew/core.
+// Keep this policy local to brew, including when the caller disabled the API.
 func brewCommand(ctx context.Context,brew string,args ...string)*exec.Cmd{
     cmd:=exec.CommandContext(ctx,brew,args...)
-    cmd.Env=append(os.Environ(),"HOMEBREW_NO_AUTO_UPDATE=1","HOMEBREW_NO_INSTALL_FROM_API=1",
+    for _,entry:=range os.Environ(){
+        key,_,_:=strings.Cut(entry,"=")
+        switch key{
+        case "HOMEBREW_NO_INSTALL_FROM_API","HOMEBREW_NO_INSTALL_UPGRADE","GIT_ALLOW_PROTOCOL":
+            continue
+        }
+        cmd.Env=append(cmd.Env,entry)
+    }
+    cmd.Env=append(cmd.Env,"HOMEBREW_NO_AUTO_UPDATE=1","GIT_ALLOW_PROTOCOL=",
         "HOMEBREW_NO_INSTALL_CLEANUP=1","HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1")
     cmd.WaitDelay=2*time.Second
     return cmd
@@ -31,92 +51,82 @@ func commandError(ctx context.Context,err error)error{
     return err
 }
 
-func brewVersion(ctx context.Context,t target,output func(*exec.Cmd)([]byte,error))(string,error){
-    ctx,cancel:=context.WithTimeout(ctx,15*time.Second);defer cancel()
-    raw,err:=output(brewCommand(ctx,t.brew,"info","--json=v2","--formula",t.formula))
-    if err!=nil{return "",fmt.Errorf("Homebrew Formula lookup failed for %s: %w",t.formula,commandError(ctx,err))}
-    var data struct{Formulae []struct{
-        FullName string `json:"full_name"`
-        Versions struct{Stable string `json:"stable"`} `json:"versions"`
-    } `json:"formulae"`}
-    if json.Unmarshal(raw,&data)!=nil||len(data.Formulae)!=1||data.Formulae[0].FullName!=t.formula{
-        return "",fmt.Errorf("Homebrew Formula metadata does not identify %s",t.formula)
+// The native publisher produces a universal bottle for each official tap.
+// Its filename identifies the build host, so check the actual payload below.
+var bottleTag=regexp.MustCompile("^[a-z0-9_]+$")
+
+func bottleAsset(manifest []byte,next,tap string)(string,string,error){
+    if !officialTap(tap){return "","",errors.New("unexpected Homebrew bottle owner")}
+    prefix:="janus-"+next+"."
+    // Homebrew rejects a local bottle from a different tap. The original
+    // tap keeps the native double-dash filename after the split.
+    if tap==legacyJanusTap{
+        n,err:=Compare(next,"0.6.0");if err!=nil{return "","",err}
+        if n>0{prefix="janus--"+next+"."}
     }
-    v:=data.Formulae[0].Versions.Stable
-    if _,err:=parse(v);err!=nil{return "",fmt.Errorf("Homebrew Formula version: %w",err)}
-    return strings.TrimPrefix(v,"v"),nil
+    name:=""
+    for _,line:=range strings.Split(string(manifest),"\n"){
+        fields:=strings.Fields(line);if len(fields)!=2{continue}
+        candidate:=strings.TrimPrefix(fields[1],"*")
+        tag,ok:=strings.CutPrefix(candidate,prefix);if !ok{continue}
+        tag,ok=strings.CutSuffix(tag,".bottle.tar.gz");if !ok||!bottleTag.MatchString(tag){continue}
+        if name!=""{return "","",errors.New("ambiguous Homebrew release bottles")}
+        name=candidate
+    }
+    if name==""{return "","",errors.New("missing Homebrew release bottle")}
+    digest,err:=checksum(manifest,name)
+    return name,digest,err
 }
 
-var tappedJanus=regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*/janus$`)
-
-func checkFormula(ctx context.Context,t target,next string,output func(*exec.Cmd)([]byte,error),out io.Writer)error{
-    if !tappedJanus.MatchString(t.formula){return errors.New("ambiguous Homebrew ownership: expected a fully qualified Janus Formula")}
-    tap:=strings.TrimSuffix(t.formula,"/janus")
-    fmt.Fprintf(out,"==> Checking local Homebrew Formula %s...\n",t.formula)
-    available,err:=brewVersion(ctx,t,output);if err!=nil{return err}
-    n,err:=Compare(available,next);if err!=nil{return err}
-    if n<0{
-        fmt.Fprintf(out,"==> Updating Homebrew tap %s only (timeout 45s)...\n",tap)
-        if err:=refreshTap(ctx,t.brew,tap,output);err!=nil{return fmt.Errorf("Homebrew tap refresh failed for %s: %w",tap,err)}
-        available,err=brewVersion(ctx,t,output);if err!=nil{return err}
-    }
-    if available!=next{return fmt.Errorf("Homebrew Formula %s has v%s, expected GitHub release v%s",t.formula,available,next)}
-    return nil
+func receiptTap(reader io.Reader)string{
+    var receipt struct{Source struct{Tap string `json:"tap"`} `json:"source"`}
+    if json.NewDecoder(reader).Decode(&receipt)!=nil{return ""}
+    return receipt.Source.Tap
 }
 
-func refreshTap(ctx context.Context,brew,tap string,output func(*exec.Cmd)([]byte,error))error{
-    ctx,stop:=signal.NotifyContext(ctx,os.Interrupt,syscall.SIGTERM);defer stop()
-    ctx,cancel:=context.WithTimeout(ctx,45*time.Second);defer cancel()
-    raw,err:=output(brewCommand(ctx,brew,"--repo",tap))
-    if err!=nil{return fmt.Errorf("locate tap: %w",commandError(ctx,err))}
-    dir:=strings.TrimSpace(string(raw))
-    if !filepath.IsAbs(dir){return errors.New("invalid tap path")}
-    if _,err:=os.Stat(filepath.Join(dir,".git"));err!=nil{return errors.New("tap is not a local Git checkout")}
-    git:=func(args ...string)([]byte,error){
-        cmd:=exec.CommandContext(ctx,"git",args...)
-        cmd.Dir=dir
-        // An upgrade launched from a Git hook must not operate on the caller's repository.
-        for _,entry:=range cmd.Environ(){
-            key,_,_:=strings.Cut(entry,"=")
-            switch key{
-            case "GIT_DIR","GIT_WORK_TREE","GIT_COMMON_DIR","GIT_INDEX_FILE","GIT_OBJECT_DIRECTORY","GIT_ALTERNATE_OBJECT_DIRECTORIES":
-                continue
+func verifyBottle(data []byte,next,tap string)error{
+    compressed,err:=gzip.NewReader(bytes.NewReader(data));if err!=nil{return err};defer compressed.Close()
+    reader:=tar.NewReader(compressed)
+    prefix:="janus/"+next+"/"
+    seen:=map[string]bool{}
+    var total int64
+    for {
+        h,err:=reader.Next();if err==io.EOF{break};if err!=nil{return err}
+        name,ok:=strings.CutPrefix(h.Name,prefix)
+        if !ok||filepath.Clean(h.Name)!=strings.TrimSuffix(h.Name,"/")||seen[name]{return errors.New("unexpected Homebrew bottle path")}
+        if h.Typeflag==tar.TypeDir{if h.Size!=0{return errors.New("invalid Homebrew bottle directory")};continue}
+        if h.Typeflag!=tar.TypeReg||h.Size<0||h.Size>(256<<20)-total{return errors.New("invalid Homebrew bottle entry")}
+        total+=h.Size;seen[name]=true
+        switch{
+        case name=="INSTALL_RECEIPT.json":
+            if h.Size>1<<20||!officialTap(tap)||receiptTap(reader)!=tap{return errors.New("unexpected Homebrew bottle owner")}
+        case strings.HasPrefix(name,"bin/")||strings.HasPrefix(name,"libexec/"):
+            binary,err:=io.ReadAll(reader);if err!=nil{return err}
+            fat,err:=macho.NewFatFile(bytes.NewReader(binary));if err!=nil{return fmt.Errorf("expected universal executable %s: %w",name,err)}
+            compatible:=false
+            for _,arch:=range fat.Arches{
+                if runtime.GOARCH=="arm64"&&arch.Cpu==macho.CpuArm64||runtime.GOARCH=="amd64"&&arch.Cpu==macho.CpuAmd64{compatible=true}
             }
-            cmd.Env=append(cmd.Env,entry)
+            if !compatible{return fmt.Errorf("incompatible Homebrew executable %s",name)}
         }
-        cmd.Env=append(cmd.Env,"GIT_TERMINAL_PROMPT=0","GIT_ALLOW_PROTOCOL=https","LC_ALL=C")
-        cmd.SysProcAttr=&syscall.SysProcAttr{Setpgid:true}
-        cmd.Cancel=func()error{return syscall.Kill(-cmd.Process.Pid,syscall.SIGKILL)}
-        cmd.WaitDelay=2*time.Second
-        return output(cmd)
     }
-    status,err:=git("status","--porcelain=v1","--branch","--untracked-files=normal")
-    if err!=nil{return fmt.Errorf("inspect checkout: %w",commandError(ctx,err))}
-    line:=strings.TrimSuffix(string(status),"\n")
-    if strings.Contains(line,"\n"){return errors.New("tap has local changes, leaving them untouched")}
-    branch,upstream,ok:=strings.Cut(strings.TrimPrefix(line,"## "),"...")
-    if !ok||branch==""||strings.HasPrefix(branch,"-")||strings.SplitN(upstream," ",2)[0]!="origin/"+branch{
-        return errors.New("tap must be on a branch tracking the same branch on origin")
+    for _,name:=range []string{"INSTALL_RECEIPT.json",".brew/janus.rb","bin/janus","libexec/janus-keychain"}{
+        if !seen[name]{return fmt.Errorf("Homebrew bottle missing %s",name)}
     }
-    _,err=git("pull","--ff-only","--no-rebase","--no-autostash","--no-tags","--no-recurse-submodules","origin",branch)
-    if err!=nil{return fmt.Errorf("HTTPS fast-forward from origin failed: %w",tapPullError(commandError(ctx,err)))}
     return nil
 }
 
-// Git diagnostics can contain authenticated URLs. Only report known causes.
-func tapPullError(err error)error{
-    var exit *exec.ExitError
-    if !errors.As(err,&exit){return err}
-    text:=strings.ToLower(string(exit.Stderr))
-    switch{
-    case strings.Contains(text,"not possible to fast-forward"):return errors.New("tap history has diverged")
-    case strings.Contains(text,"not allowed"):return errors.New("check that the tap origin uses HTTPS")
-    case strings.Contains(text,"could not resolve"):return errors.New("name resolution failed for the tap origin or proxy")
-    case strings.Contains(text,"timed out"):return errors.New("connection timed out")
-    case strings.Contains(text,"failed to connect"):return errors.New("could not connect to the tap origin")
-    case strings.Contains(text,"certificate"):return errors.New("TLS certificate error")
-    case strings.Contains(text,"authentication failed"),strings.Contains(text,"terminal prompts disabled"):return errors.New("Git authentication required")
-    case strings.Contains(text,"early eof"),strings.Contains(text,"connection reset"):return errors.New("connection interrupted")
-    }
-    return err
+func prepareBottle(ctx context.Context,next,tap string,stderr io.Writer)(string,func(),error){
+    if _,err:=parse(next);err!=nil{return "",nil,err}
+    base:=metadata.Repository+"/releases/download/v"+next+"/"
+    manifest,err:=download.Metadata(ctx,base+"SHA256SUMS");if err!=nil{return "",nil,fmt.Errorf("release checksum download: %w",err)}
+    name,digest,err:=bottleAsset(manifest,next,tap);if err!=nil{return "",nil,err}
+    data,err:=download.Archive(ctx,download.Asset{URL:base+name,SHA256:digest,Limit:128<<20,Slot:"janus-bottle",Label:"Janus Homebrew bottle "+next},stderr)
+    if err!=nil{return "",nil,fmt.Errorf("release archive download: %w",err)}
+    if err=verifyBottle(data,next,tap);err!=nil{return "",nil,err}
+    dir,err:=os.MkdirTemp("","janus-bottle-");if err!=nil{return "",nil,err}
+    cleanup:=func(){_ = os.RemoveAll(dir)}
+    path:=filepath.Join(dir,name)
+    if err=os.WriteFile(path,data,0600);err!=nil{cleanup();return "",nil,err}
+    return path,cleanup,nil
 }

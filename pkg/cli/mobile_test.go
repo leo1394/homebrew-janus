@@ -92,18 +92,17 @@ func TestRemoveMobileHistoryOnly(t *testing.T){
     if e=m.Remember(phone,mobile.Network{},"");e!=nil{t.Fatal(e)};history,e=m.LoadHistory();if e!=nil||len(history)!=1{t.Fatal(history,e)}
 }
 
-func TestFerrieDependencyInstallOnlyWhenMissing(t *testing.T){
-    for _,present:=range []bool{true,false}{
-        r:=mobile.New(t.TempDir());installed:=present;calls:=0
-        r.Lookup=func(name string)(string,error){if name=="ferrie"&&installed{return "/fixture/ferrie",nil};if name=="brew"{return "/fixture/brew",nil};return "",os.ErrNotExist}
-        r.Run=func(_ context.Context,path string,args ...string)([]byte,error){calls++;if path!="/fixture/brew"||strings.Join(args," ")!="install --quiet leo1394/ferrie/ferrie"{t.Fatal(path,args)};installed=true;return nil,nil}
-        binary,e:=mobilecli.EnsureFerrie(context.Background(),r);if e!=nil||binary!="/fixture/ferrie"{t.Fatal(binary,e)};want:=1;if present{want=0};if calls!=want{t.Fatal(calls)}
-    }
+func TestFerrieDependencyUsesPathWithoutHomebrew(t *testing.T){
+    r:=mobile.New(t.TempDir())
+    r.Lookup=func(name string)(string,error){if name!="ferrie"{t.Fatal(name)};return "/fixture/ferrie",nil}
+    binary,e:=mobilecli.EnsureFerrie(context.Background(),r)
+    if e!=nil||binary!="/fixture/ferrie"{t.Fatal(binary,e)}
 }
-func TestFerrieDependencyFailureDoesNotRetry(t *testing.T){
-    r:=mobile.New(t.TempDir());calls:=0;r.Lookup=func(name string)(string,error){if name=="brew"{return "/fixture/brew",nil};return "",os.ErrNotExist}
-    r.Run=func(context.Context,string,...string)([]byte,error){calls++;return nil,errors.New("exit status 1")}
-    if _,e:=mobilecli.EnsureFerrie(context.Background(),r);e==nil||!strings.Contains(e.Error(),"dependency installation failed"){t.Fatal(e)};if calls!=1{t.Fatal(calls)}
+func TestFerrieDependencyFailureDoesNotTap(t *testing.T){
+    r:=mobile.New(t.TempDir())
+    r.Lookup=func(name string)(string,error){if name!="ferrie"{t.Fatal(name)};return "",os.ErrNotExist}
+    ctx,cancel:=context.WithCancel(context.Background());cancel()
+    if _,e:=mobilecli.EnsureFerrie(ctx,r);e==nil||!strings.Contains(e.Error(),"dependency download failed"){t.Fatal(e)}
 }
 
 func TestOfflineIOSListingFeedsRemovalCandidates(t *testing.T){

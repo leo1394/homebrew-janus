@@ -28,14 +28,6 @@ func Dispatch(args []string)(bool,error){
         cmd:=exec.Command("/usr/bin/sudo",append([]string{"-k","--",program},args...)...)
         cmd.Stdin,cmd.Stdout,cmd.Stderr=os.Stdin,os.Stdout,os.Stderr
         return true,cmd.Run()
-    case "upgrade":
-        if os.Geteuid()!=0&&(len(args)==1||len(args)==2&&args[1]=="--yes"){
-            if self,e:=os.Executable();e!=nil||self!=program{return false,nil}
-            if !term.IsTerminal(0){return true,errors.New("run janus upgrade in an administrator terminal")}
-            cmd:=exec.Command("/usr/bin/sudo",append([]string{"--",program},args...)...)
-            cmd.Stdin,cmd.Stdout,cmd.Stderr=os.Stdin,os.Stdout,os.Stderr
-            return true,cmd.Run()
-        }
     }
     return false,nil
 }

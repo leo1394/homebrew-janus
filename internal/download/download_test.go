@@ -138,3 +138,33 @@ func TestMatchingCoreRelease(t *testing.T){
     if PluginURL()!=releaseAPI+"tags/v0.5.0"||!validURL(PluginURL(),false)||!MatchingPlugin("v0.5.0","0.5.0"){t.Fatal("missing exact release")}
     if validURL(releaseAPI+"tags/v0.6.0",false)||MatchingPlugin("v0.6.0","0.6.0")||MatchingPlugin("v0.5.0","0.1.0"){t.Fatal("cross-version release accepted")}
 }
+
+func TestFerrieBinaryCache(t *testing.T){
+    for arch,digest:=range ferrieDigests{
+        if !validURL(ferrieBase+arch,false)||!digestName.MatchString(digest){t.Fatal(arch)}
+    }
+    if validURL(ferrieBase+"amd64/other",false){t.Fatal("unexpected Ferrie URL accepted")}
+    root:=t.TempDir()
+    a:=fixture();a.URL=ferrieBase+"arm64"
+    calls:=0
+    get:=func()(string,error){
+        tr:=transfer{asset:a,exchange:func(_ context.Context,r request,receive func(response)error)error{
+            calls++
+            if r.address!=a.URL{t.Fatal(r.address)}
+            return receive(reply(200,"abcdef"))
+        }}
+        return tr.ferrie(t.Context(),root)
+    }
+    path,err:=get();if err!=nil{t.Fatal(err)}
+    if err=os.WriteFile(path,[]byte("broken"),0700);err!=nil{t.Fatal(err)}
+    path,err=get();if err!=nil{t.Fatal(err)}
+    data,err:=os.ReadFile(path);if err!=nil||string(data)!="abcdef"||calls!=1{t.Fatal(err,calls)}
+    st,err:=os.Stat(path);if err!=nil||st.Mode().Perm()!=0700{t.Fatal(err)}
+}
+
+func TestPublishedFerrieDownload(t *testing.T){
+    if os.Getenv("JANUS_TEST_FERRIE_DOWNLOAD")==""{t.Skip("requires a published Ferrie binary and GitHub access")}
+    t.Setenv("HOME",t.TempDir())
+    path,err:=Ferrie(t.Context());if err!=nil{t.Fatal(err)}
+    st,err:=os.Stat(path);if err!=nil||st.Mode().Perm()!=0700{t.Fatal(err)}
+}

@@ -35,7 +35,7 @@ may differ. iOS requires existing Apple trust and network availability.
 .TP
 .B install --target FILE|URL [--device ID|NAME]
 Install on one selected mobile device through Ferrie. Supports HTTP(S) sources and
-APK/APKS/AAB/IPA packages. Missing Ferrie is quietly installed through existing Homebrew; destructive
+APK/APKS/AAB/IPA packages. Missing Ferrie is verified and cached privately. Destructive
 reinstall confirmations remain interactive. An unknown result is not retried.
 .TP
 .B devices [--list | --json] [--mobile]
@@ -238,10 +238,10 @@ Upgrade Core and all installed plugins to the same stable GitHub release.
 One confirmation covers the listed changes unless --yes is given.
 Skip absent and current plugins. Run upgrade again to finish pending plugins
 even when Core is current. Finish active approval sessions first.
-On provisioned Ubuntu hosts use sudo janus upgrade to include the session service.
+On Ubuntu, janus upgrade requests administrator authorization when an update is available.
 Empty input, EOF, no and invalid responses cancel. Non-interactive input without
 --yes fails if an update is available. Source builds require a manual rebuild.
-Homebrew installs remain managed by their owning Formula. Never implicitly downgrade.
+Homebrew installs use a verified release bottle without refreshing taps. Never implicitly downgrade.
 .SH EXAMPLES
 .nf
 janus spawn builder@example.com -p 3233

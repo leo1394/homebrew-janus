@@ -20,14 +20,13 @@ import (
     api "github.com/leo1394/homebrew-janus/internal/approvalapi"
 )
 
-const ubuntuCLI="/usr/local/bin/janus"
 const ubuntuCore="/usr/local/libexec/janus-approval-core"
 
 // The Ubuntu archive also contains a first-time migration script. Never run it
 // during an upgrade or replace the admin's units, credentials or configuration.
 func ubuntuTarget(path string)(target,error){
     if path!=ubuntuCLI{return target{},errors.New("unsupported Ubuntu installation; expected provisioned /usr/local/bin/janus")}
-    if os.Geteuid()!=0{return target{},errors.New("run sudo janus upgrade on Ubuntu")}
+    if os.Geteuid()!=0{return target{},errors.New("Ubuntu installation requires administrator authorization")}
     paths:=[]string{"/usr","/usr/local","/usr/local/bin","/usr/local/libexec",ubuntuCLI}
     if _,e:=os.Lstat(ubuntuCore);!os.IsNotExist(e){
         paths=append(paths,ubuntuCore,"/etc/systemd/system/janus-approval-core.service","/etc/systemd/system/janus-approval.socket")
@@ -69,7 +68,7 @@ func installUbuntu(ctx context.Context,payload,next string)error{
     if _,err:=ubuntuTarget(ubuntuCLI);err!=nil{return err}
     running,err:=os.Stat("/proc/self/exe");if err!=nil{return err}
     current,err:=os.Stat(ubuntuCLI)
-    if err!=nil||!os.SameFile(running,current){return errors.New("CLI changed during upgrade; rerun sudo janus upgrade")}
+    if err!=nil||!os.SameFile(running,current){return errors.New("CLI changed during upgrade; rerun janus upgrade")}
     restart:=func(ctx context.Context)error{
         ctx,cancel:=context.WithTimeout(ctx,45*time.Second);defer cancel()
         if coreErr==nil{

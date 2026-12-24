@@ -12,12 +12,52 @@ Manage SSH hosts, PostgreSQL and MySQL databases, remote AI Agents and integrate
 - **Stop reuse without breaking work.** `disconnect` preserves established sessions.
 - **A2X-compatible Agents.** Connect to any Agent that follows the [A2X protocol specification](https://github.com/leo1394/A2X).
 
-## Ubuntu quick start
+## macOS requirements
 
-In the verified Ubuntu 24.04 release directory, run the following commands with your SSH account and host.
+macOS 14+ (Apple Silicon or Intel), system OpenSSH, and an available login Keychain. Local authentication requires access to the system UI.
+
+## macOS installation
+
+### Homebrew (recommended)
+
+Install with Homebrew without compiling locally. Homebrew fetches the [lightweight tap](https://github.com/leo1394/homebrew-tap) and the prebuilt release.
 
 ```sh
-bash install.sh
+brew install leo1394/tap/janus
+janus version
+```
+
+If you installed `leo1394/janus/janus`, keep the original tap and run `janus upgrade`. No reinstall is required.
+
+### Standalone installation without Homebrew
+
+The [installer](https://raw.githubusercontent.com/leo1394/homebrew-janus/master/install.sh) is shared with Ubuntu. It downloads and verifies the binary for your architecture.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/leo1394/homebrew-janus/master/install.sh -o janus-install.sh &&
+  bash janus-install.sh --prefix "$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
+export MANPATH="$HOME/.local/share/man:${MANPATH:-}"
+janus version
+```
+
+Use `--version X.Y.Z` to select a version. Add the export lines to your shell profile to keep these settings in new terminals.
+
+The standalone installer registers the Janus skill for supported agents found on PATH. After installing with Homebrew or adding another agent, run `janus skill install`. Existing custom skills are preserved. The skill reads its guide from the installed CLI, so upgrades take effect automatically.
+
+## Ubuntu quick start
+
+Ubuntu 24.04 Server and Desktop use the same installer on amd64 and arm64. It requests administrator authorization when needed.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/leo1394/homebrew-janus/master/install.sh -o janus-install.sh &&
+  bash janus-install.sh
+janus version
+```
+
+If you already have a verified Linux package, run `bash install.sh` from its extracted directory. Replace the example account and host when enrolling a device.
+
+```sh
 janus spawn developer@staging.example.com -p 22
 janus devices
 janus connect ID
@@ -26,31 +66,6 @@ janus connect ID
 Janus requests administrator authorization during setup and enrollment. Choose phone approval on Server or local authentication on Desktop. For first-time private phone pairing, scan the invitation in Janus Approval on the same Tailscale network with HTTPS enabled. Confirm public hostname disclosure before certificate issuance. Run `janus approval pair` before the displayed expiry to refresh the pairing. Check the server fingerprint independently and enter and confirm the SSH password. Each connection requires fresh authorization.
 
 Use `janus approval set ID`, `janus rotate ID`, `janus remove ID` and `janus upgrade` to manage approval, rotate a verified password, remove a device and credential, or upgrade. See the [Ubuntu guide](deploy/ssh/README.md).
-
-## macOS requirements
-
-macOS 14+ (Apple Silicon or Intel), system OpenSSH, and an available login Keychain. Local authentication requires access to the system UI.
-
-## macOS installation
-
-The standalone installer registers the Janus skill for supported agents found on PATH. After installing with Homebrew or adding another agent, run `janus skill install`. Existing custom skills are preserved. The skill reads its guide from the installed CLI, so upgrades take effect automatically.
-
-Install with Homebrew; no local compilation is needed:
-
-```sh
-brew tap leo1394/janus
-brew install leo1394/janus/janus
-```
-
-Alternatively, use the standalone installer without Homebrew. From this checkout:
-
-```sh
-./install.sh --prefix "$HOME/.local"
-export PATH="$HOME/.local/bin:$PATH"
-export MANPATH="$HOME/.local/share/man:${MANPATH:-}"
-```
-
-The installer downloads and verifies the matching package. Use `--version X.Y.Z` to select a version.
 
 ## Enroll from a remote Mac runner
 
@@ -201,8 +216,7 @@ return JSON. Available capabilities depend on the remote Agent server.
 <tr><td><code>upgrade&nbsp;[--yes]</code></td><td>Upgrade Core and installed plugins together</td></tr>
 </table>
 
-`upgrade` never silently approves non-interactive updates or downgrades. For Homebrew installs, Janus compares the local Formula with the latest stable GitHub release.
-If the Formula is behind, Janus fast-forwards only its owning tap over HTTPS with a 45-second timeout. It upgrades only Janus and skips the global `brew update` and package index refresh.
+`upgrade` never silently approves non-interactive updates or downgrades. For Homebrew installs, Janus downloads the release bottle, checks its SHA-256, tap ownership and executable architecture, then asks Homebrew to install the local file. No tap update or clone is needed. Upgrades stop if a matching bottle is unavailable.
 Standalone upgrades verify release checksums and update the CLI, helpers, manuals and completions together. Manually installed `PREFIX/bin/janus` binaries can initialize installer metadata. Source builds need a rebuild.
 
 ## Usage notes
@@ -361,7 +375,7 @@ janus plugin remove mobile-devices
 
 Janus downloads the native macOS architecture and verifies SHA-256, Developer ID, notarization and protocol compatibility. Removal keeps registered devices. Open sessions retain their version. Plain `devices`, help and completion never launch the plugin. Missing plugins return `MOBILE_PLUGIN_REQUIRED` in scripts, agent sessions and JSON mode. Set `JANUS_NONINTERACTIVE=1` to suppress install prompts in automated terminals. Mobile targets never fall back to SSH.
 
-Plugin downloads and standalone `janus upgrade` use macOS `/usr/bin/curl`. Janus retries transient failures up to twice and shows progress on terminal stderr. Repeating the command can resume an interrupted download when the server supports byte ranges. Janus checks release metadata online and verifies SHA-256 before reusing a cached archive. It keeps one verified archive per component and architecture under `~/Library/Caches/Janus/downloads/`. Homebrew manages its own Core downloads.
+Plugin downloads and `janus upgrade` use macOS `/usr/bin/curl`. Janus retries transient failures up to twice and shows progress on terminal stderr. Repeating the command can resume an interrupted download when the server supports byte ranges. Janus checks release metadata online and verifies SHA-256 before reusing a cached archive. It keeps one verified archive per component and architecture under `~/Library/Caches/Janus/downloads/`.
 
 Use `make package-mobile` for both plugin architectures or `make package` for Core and plugins. Development builds retain Go debug information. Release builds strip it. Build with `-tags janus_no_plugins` to disable plugin downloads and execution. Ad-hoc builds are for isolated tests and cannot pass production installation checks.
 
@@ -376,7 +390,7 @@ janus pair --platform android --pair-address 192.0.2.10:37123 --address 192.0.2.
 janus install --target ./app.apk --device DEVICE_SERIAL
 ```
 
-`pair` verifies identity after probing known endpoints; ping alone never authenticates a device. Pairing codes stay in the interactive ADB prompt. Wireless history is private and scoped to known Wi-Fi context; unavailable Wi-Fi identity disables automatic history matching. `install` reuses Ferrie from PATH or quietly installs it through Homebrew when missing. Homebrew must already be available. App installation and destructive-reinstall confirmations remain interactive. First release supports one install target per invocation.
+`pair` verifies identity after probing known endpoints; ping alone never authenticates a device. Pairing codes stay in the interactive ADB prompt. Wireless history is private and scoped to known Wi-Fi context; unavailable Wi-Fi identity disables automatic history matching. `install` reuses Ferrie from PATH or downloads the SHA-256-verified Ferrie 0.2.8 binary into the private Janus cache. App installation and destructive-reinstall confirmations remain interactive. First release supports one install target per invocation.
 
 ## Mobile SQLite
 

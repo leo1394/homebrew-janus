@@ -76,6 +76,9 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
             "sudo janus approval transport set relay --relay-origin https://relay.example",
             "After an address change, pair the phone again before enabling remote approval.")
     }
+    if path=="janus upgrade"&&strings.HasPrefix(text,"Homebrew did not finish, but Janus Core v"){
+        return set("Homebrew stopped after installing Janus Core.","Homebrew upgrade","Check that your shell selects the verified Core. Run its upgrade command to finish any pending plugins.","janus version","janus plugin list","janus upgrade")
+    }
     if path=="janus upgrade"&&strings.Contains(lower,"plugin upgrade incomplete"){
         return set("Core is current. Some plugins still need an update.","Plugin activation","Resolve the reported error and rerun the same upgrade command.","janus plugin list")
     }
@@ -186,10 +189,8 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
         return set("The release check failed.","Release metadata retrieval","Check network access and the reported HTTP status. A missing published release is also possible; do not treat this as an installed-version failure.")
     case path=="janus upgrade"&&(strings.Contains(lower,"release archive download")||strings.Contains(lower,"release checksum download")):
         return set("Could not download or verify the Janus release.","GitHub release download","Check the reported transfer or checksum error. A retry can resume a partial archive.","janus upgrade")
-    case path=="janus upgrade"&&strings.HasPrefix(lower,"homebrew tap refresh failed"):
-        return set("Could not refresh the Janus tap.","Homebrew tap refresh","Check the tap's local changes, tracking branch and HTTPS access to its origin. Resolve the reported problem before retrying.","janus upgrade")
-    case path=="janus upgrade"&&strings.HasPrefix(lower,"homebrew formula"):
-        return set("Could not verify the Janus Formula.","Homebrew Formula verification","Check the installed tap and its Janus version. Retry when the Formula matches the stable release.","janus upgrade")
+    case path=="janus upgrade"&&strings.HasPrefix(lower,"prepare homebrew bottle"):
+        return set("Could not prepare the Janus Homebrew bottle.","Homebrew bottle verification","Check the release bottle and its checksum for the requested version. The existing installation was left unchanged.","janus version")
     case strings.HasPrefix(path,"janus upgrade")&&(strings.Contains(lower,"ownership")||strings.Contains(lower,"development build requires")):
         return set("Automatic upgrade could not proceed.","Installation ownership or version","Use the installation's original package manager, or rebuild a development checkout. Do not overwrite an installation whose owner is unknown.")
     case strings.HasPrefix(path,"janus upgrade")&&strings.Contains(lower,"path selects"):

@@ -92,3 +92,24 @@ func TestPublishedStandaloneDownload(t *testing.T){
     defer cleanup()
     if _,err=os.Stat(filepath.Join(dir,"bin","janus"));err!=nil{t.Fatal(err)}
 }
+
+func TestHomebrewOwnershipFromLocalReceipt(t *testing.T){
+    if runtime.GOOS!="darwin"{t.Skip("Homebrew on macOS")}
+    dir:=t.TempDir()
+    keg:=filepath.Join(dir,"Cellar","janus","1.2.0")
+    if err:=os.MkdirAll(filepath.Join(keg,"bin"),0700);err!=nil{t.Fatal(err)}
+    exe:=filepath.Join(keg,"bin","janus")
+    if err:=os.WriteFile(exe,nil,0700);err!=nil{t.Fatal(err)}
+    script:=`#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = --cellar ] || exit 1
+echo "${0%/*}/Cellar"
+`
+    if err:=os.WriteFile(filepath.Join(dir,"brew"),[]byte(script),0700);err!=nil{t.Fatal(err)}
+    t.Setenv("PATH",dir)
+    for _,tap:=range []string{"other/janus","leo1394/other",janusTap,legacyJanusTap}{
+        data:=[]byte(`{"source":{"tap":"`+tap+`"}}`)
+        if err:=os.WriteFile(filepath.Join(keg,"INSTALL_RECEIPT.json"),data,0600);err!=nil{t.Fatal(err)}
+        owner,err:=ownership(exe)
+        if (err==nil)!=(tap==janusTap||tap==legacyJanusTap)||err==nil&&owner.formula!=tap+"/janus"{t.Fatal(owner,err)}
+    }
+}

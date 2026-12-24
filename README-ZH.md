@@ -12,12 +12,52 @@
 - **停止复用，保留工作。** `disconnect` 不打断已建立的终端会话。
 - **支持 A2X Agent。** 支持所有遵循 [A2X 协议规范](https://github.com/leo1394/A2X)的 Agent。
 
-## Ubuntu 快速开始
+## macOS 环境要求
 
-在 Ubuntu 24.04 的 Linux 安装包目录执行以下命令，将示例换成你的 SSH 账号和主机。
+macOS 14+（Apple Silicon 或 Intel）、系统 OpenSSH，以及可用的登录钥匙串。本机身份验证需要能访问对应的系统界面。
+
+## macOS 安装
+
+### Homebrew（推荐）
+
+通过 Homebrew 安装，无需本地编译。首次安装只需获取[轻量级 Tap](https://github.com/leo1394/homebrew-tap) 中的配方和预编译发布包。
 
 ```sh
-bash install.sh
+brew install leo1394/tap/janus
+janus version
+```
+
+已通过 `leo1394/janus/janus` 安装的用户继续运行 `janus upgrade` 即可。请保留原 Tap，无需卸载或重复安装。
+
+### 独立安装（无需 Homebrew）
+
+与 Ubuntu 共用[安装脚本](https://raw.githubusercontent.com/leo1394/homebrew-janus/master/install.sh)，自动选择并校验当前架构的二进制包。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/leo1394/homebrew-janus/master/install.sh -o janus-install.sh &&
+  bash janus-install.sh --prefix "$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
+export MANPATH="$HOME/.local/share/man:${MANPATH:-}"
+janus version
+```
+
+使用 `--version X.Y.Z` 指定版本。将上面的环境变量设置加入 Shell 启动文件，可在新终端中继续使用。
+
+独立安装器会为 PATH 上检测到的 Agent 注册 Janus skill。通过 Homebrew 安装或后续新增 Agent 后，运行 `janus skill install`。安装器保留已有同名 skill；Janus 注册的入口会读取当前 CLI 的指南，升级后自动生效。
+
+## Ubuntu 快速开始
+
+Ubuntu 24.04 Server 和 Desktop（amd64、arm64）使用相同的安装命令。安装器会在需要时请求管理员授权。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/leo1394/homebrew-janus/master/install.sh -o janus-install.sh &&
+  bash janus-install.sh
+janus version
+```
+
+已有经过校验的 Linux 安装包时，可直接在解压目录执行 `bash install.sh`。登记设备时将示例换成你的 SSH 账号和主机。
+
+```sh
 janus spawn developer@staging.example.com -p 22
 janus devices
 janus connect ID
@@ -26,31 +66,6 @@ janus connect ID
 安装和登记时按提示完成管理员认证。Server 选择手机审批，首次私网配对需在同一 Tailscale 网络启用 HTTPS，确认允许证书公开主机域名后用 Janus Approval 扫码。在提示的证书到期日前运行 `janus approval pair` 更新配对。Desktop 可以选择本机认证。核对主机指纹后，输入并确认 SSH 密码。每次连接单独授权。
 
 使用 `janus approval set ID` 修改授权方式、`janus rotate ID` 更换密码、`janus remove ID` 删除设备及凭据、`janus upgrade` 升级。详见 [Ubuntu 使用与维护](deploy/ssh/README.md)。
-
-## macOS 环境要求
-
-macOS 14+（Apple Silicon 或 Intel）、系统 OpenSSH，以及可用的登录钥匙串。本机身份验证需要能访问对应的系统界面。
-
-## macOS 安装
-
-独立安装器会为 PATH 上检测到的 Agent 注册 Janus skill。通过 Homebrew 安装或后续新增 Agent 后，运行 `janus skill install`。安装器保留已有同名 skill；Janus 注册的入口会读取当前 CLI 的指南，升级后自动生效。
-
-通过 Homebrew 安装，无需本地编译：
-
-```sh
-brew tap leo1394/janus
-brew install leo1394/janus/janus
-```
-
-也可以使用独立安装器，无需 Homebrew。在项目目录运行：
-
-```sh
-./install.sh --prefix "$HOME/.local"
-export PATH="$HOME/.local/bin:$PATH"
-export MANPATH="$HOME/.local/share/man:${MANPATH:-}"
-```
-
-安装器下载并校验匹配的安装包；可通过 `--version X.Y.Z` 指定版本。
 
 ## 在远程 Mac Runner 上登记设备
 
@@ -220,8 +235,7 @@ Agent 设备显示为 `PLATFORM=a2x`，类型由远端服务确认。
 <tr><td><code>upgrade&nbsp;[--yes]</code></td><td>一起升级 Core 和已安装的插件</td></tr>
 </table>
 
-`upgrade` 不会在非交互环境静默批准更新，也不会隐式降级。Homebrew 安装会先比对本地 Janus Formula 与 GitHub 最新稳定版。
-仅当配方落后时，Janus 才通过 HTTPS 快进更新所属 Tap（限时 45 秒）。升级只针对 Janus，跳过全局 `brew update` 和软件包索引刷新。
+`upgrade` 不会在非交互环境静默批准更新，也不会隐式降级。对于 Homebrew 安装，Janus 从目标版本的 GitHub Release 下载 Bottle，校验 SHA-256、安装归属和可执行文件架构，再交给 Homebrew 安装。无需更新或克隆 Tap。缺少匹配的 Bottle 时停止升级。
 独立安装校验发布包后统一更新 CLI、助手、手册和补全。手动安装的 `PREFIX/bin/janus` 可补建安装记录。源码构建需要重新构建。
 
 ## 使用说明
@@ -378,7 +392,7 @@ janus plugin remove mobile-devices
 
 插件按 macOS 架构下载。安装时验证 SHA-256、开发者签名、公证和协议。卸载保留设备记录，旧会话可继续使用已加载的版本。普通 `devices`、帮助和补全不启动插件。脚本、Agent 和 JSON 模式缺少插件时返回 `MOBILE_PLUGIN_REQUIRED`。自动化调用可设置 `JANUS_NONINTERACTIVE=1` 禁止自动询问安装。插件不会通过 SSH 代替移动连接。
 
-插件下载和独立安装版的 `janus upgrade` 共用 macOS 的 `/usr/bin/curl`。临时网络故障最多自动重试两次，下载进度仅在终端的标准错误流显示。若服务器支持分段下载，重新执行命令可从断点继续。Janus 在线查询发布信息，重新校验 SHA-256 后才会复用缓存。每个组件和架构在 `~/Library/Caches/Janus/downloads/` 中保留一份已校验的安装包。Homebrew 版主程序仍由 Homebrew 管理下载。
+插件下载和 `janus upgrade` 共用 macOS 的 `/usr/bin/curl`。临时网络故障最多自动重试两次，下载进度仅在终端的标准错误流显示。若服务器支持分段下载，重新执行命令可从断点继续。Janus 在线查询发布信息，重新校验 SHA-256 后才会复用缓存。每个组件和架构在 `~/Library/Caches/Janus/downloads/` 中保留一份已校验的安装包。
 
 开发时用 `make package-mobile` 分别构建两个架构。`make package` 同时打包主程序和插件。开发构建保留调试信息，正式构建裁剪 Go 调试信息。使用 `-tags janus_no_plugins` 可关闭插件下载及执行。临时签名包仅供隔离测试，无法通过生产安装校验。
 
@@ -393,7 +407,7 @@ janus pair --platform android --pair-address 192.0.2.10:37123 --address 192.0.2.
 janus install --target ./app.apk --device DEVICE_SERIAL
 ```
 
-`pair`探测已知端点后还会验证设备身份，ping成功不等于认证成功。配对码在ADB交互提示中输入。无线历史私有保存，按已知Wi-Fi环境匹配；无法读取Wi-Fi身份时不自动匹配历史。`install`复用PATH中的Ferrie，缺失时通过已有Homebrew静默安装；应用安装及卸载重装确认仍保留，首版每次安装一台设备。
+`pair`探测已知端点后还会验证设备身份，ping成功不等于认证成功。配对码在ADB交互提示中输入。无线历史私有保存，按已知Wi-Fi环境匹配；无法读取Wi-Fi身份时不自动匹配历史。`install`复用PATH中的Ferrie，缺失时下载校验过的 Ferrie 0.2.8 到 Janus 私有缓存；应用安装及卸载重装确认仍保留，首版每次安装一台设备。
 
 ## 移动应用 SQLite
 
