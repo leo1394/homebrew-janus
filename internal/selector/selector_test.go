@@ -8,6 +8,24 @@ import (
 	"testing"
 )
 
+func TestActionConfirmationWaitsForEnter(t *testing.T) {
+	state := newPickerState([]Candidate{{Name:"agent"}})
+	state.actions = []Action{{Key:'d', Label:"delete", Confirm:true}}
+	state.selected[0] = true
+	for _, cancel := range []key{{kind:keyEnter}, {kind:keyEscape}} {
+		state.handle(key{kind:keyRune, rune:'d'})
+		state.handle(cancel)
+		if state.mode != modePicking || !state.selected[0] { t.Fatal("cancel changed selection") }
+	}
+	state.handle(key{kind:keyRune, rune:'d'})
+	state.handle(key{kind:keyRune, rune:'n'})
+	state.handle(key{kind:keyBackspace})
+	state.handle(key{kind:keyRune, rune:'Y'})
+	if state.mode != modeConfirming || string(state.confirmation) != "Y" { t.Fatal("choice unavailable for review") }
+	state.handle(key{kind:keyEnter})
+	if state.mode != modeConfirmed { t.Fatal("explicit confirmation lost") }
+}
+
 func TestApplicationSearchFiltersAndConfirmsOriginalCandidate(t *testing.T) {
 	apps := []Candidate{
 		{Name:"com.example.other", Path:"0", Detail:"janus"},

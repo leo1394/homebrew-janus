@@ -37,7 +37,7 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
         gate:=newSharedTurn(tools,emit)
         client,err:=a2x.New(stream,tools,func(d a2x.Delta){emit(map[string]any{"event":"delta","session":d.SessionID,"text":d.Text,"phase":d.Phase})});if err!=nil{return err};defer client.Close()
         p,info,legacy,err:=verifyConnectedAgent(cmd.Context(),s,r,p,client,false,"");if err!=nil{return err}
-        if legacy{return errors.New("此设备未提供可验证的 Agent 身份")}
+        if legacy{return errors.New("the device did not provide a verifiable Agent identity")}
         if share!=""{
             if len(tools)==0||!info.Capabilities.ClientTools{return errors.New("remote clientTools or local allowlist unavailable")}
             return serveSharedBridge(cmd.Context(),cmd.InOrStdin(),client,gate,emit,info.Methods)
@@ -65,7 +65,7 @@ func bridgeCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
         go func(){defer close(lines);for scanner.Scan(){line:=append([]byte(nil),scanner.Bytes()...);select{case lines<-line:case <-finished:return}}}()
         for {
             var line []byte
-            select{case <-client.Done():return errors.New("远端设备已断开");case data,ok:=<-lines:if !ok{return scanner.Err()};line=data}
+            select{case <-client.Done():return errors.New("remote device disconnected");case data,ok:=<-lines:if !ok{return scanner.Err()};line=data}
             var q struct{ID,Method,Session,Text,Name,Project,Query,Source string;Before *int; Model json.RawMessage; Images json.RawMessage; Params json.RawMessage; Archived *bool; Exclusive bool}
             if err=json.Unmarshal(line,&q);err!=nil{return err}
             ctx,stop:=context.WithTimeout(cmd.Context(),10*time.Minute)

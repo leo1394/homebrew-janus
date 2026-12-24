@@ -86,6 +86,7 @@ func(h transportHost)lockApprovalAddress()(*os.File,error){
     s,err:=h.status()
     if err!=nil{lock.Close();return nil,ErrService}
     if !hasApprovalAddress(s){lock.Close();return nil,ErrAddress}
+    if s.PairingRequired{lock.Close();return nil,ErrPairing}
     return lock,nil
 }
 

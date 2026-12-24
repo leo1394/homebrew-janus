@@ -78,10 +78,10 @@ func terminalInputBaseline(in,out *os.File)(map[int]bool,[]byte){
     }
     return baseline,pending
 }
-func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,device string,loading ...func())(err error){
-    return runAgentTerminalInterval(ctx,client,in,out,device,time.Minute,loading...)
+func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,device string,agentMouse bool,loading ...func())(err error){
+    return runAgentTerminalInterval(ctx,client,in,out,device,time.Minute,agentMouse,loading...)
 }
-func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.File,device string,interval time.Duration,loading ...func())(err error){
+func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.File,device string,interval time.Duration,agentMouse bool,loading ...func())(err error){
     events,err:=client.TerminalEvents();if err!=nil{return err}
     cols,rows,err:=term.GetSize(int(out.Fd()));if err!=nil{return err}
     state,err:=term.MakeRaw(int(in.Fd()));if err!=nil{return err}
@@ -99,6 +99,7 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
     otherKeys,earlyInput:=terminalModifierBaseline(in,out)
     privateBaseline,privateInput:=terminalInputBaseline(in,out);earlyInput=append(earlyInput,privateInput...)
     modes:=newTerminalModes(out,otherKeys);modes.privateBaseline=privateBaseline;defer func(){err=errors.Join(err,modes.Restore())}()
+    if err:=modes.setMouse(agentMouse);err!=nil{return err}
     stopOnCancel:=context.AfterFunc(ctx,func(){client.Close()});defer stopOnCancel()
     // Closing the A2X connection also cancels any pending local tool calls.
     defer client.Close()
@@ -112,7 +113,13 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
     keys:=agentControlKeys{}
     keyFlush:=time.NewTimer(time.Hour);keyFlush.Stop();defer keyFlush.Stop()
     var keyPacket agentTerminalInput
-    controlNotice:=func(){if client.Attachment().ObserveOnly{fmt.Fprint(out,"\r\n[Janus: exclusive session — observe only. Ctrl-] q detaches.]\r\n");return};role:="view";if client.CanControl(){role="control"};writeAgentControlNotice(out,role)}
+    controlNotice:=func(){
+        mouse:="local";if modes.agentMouse{mouse="agent"}
+        if !client.Multiplex(){fmt.Fprintf(out,"\x1b]2;Janus mouse: %s | Ctrl-] then m: mouse\a",mouse);return}
+        role:="view";if client.CanControl(){role="control"}
+        if client.Attachment().ObserveOnly{role="observe only"}
+        writeAgentControlNotice(out,role+" | mouse: "+mouse)
+    }
     defer func(){if client.Multiplex(){detach,stop:=context.WithTimeout(context.Background(),time.Second);defer stop();_ = client.DetachTerminal(detach)}}()
     output:=agentOutput{gap:func(){fmt.Fprint(out,"\r\n[Janus: output history has a gap; this is not a complete screen. Request a redraw in the agent when controlling.]\r\n")}}
     var warnedGeometry [4]int
@@ -180,10 +187,23 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
         case err:=<-opened:
             if err!=nil{return err};opened=nil
             ticker:=time.NewTicker(interval);defer ticker.Stop();heartbeat=ticker.C
-            if client.Multiplex(){output.start(client.Attachment());stopLoading();controlNotice()}
+            keys.legacy=!client.Multiplex()
+            if client.Multiplex(){
+                output.start(client.Attachment());stopLoading()
+                if client.Attachment().ObserveOnly{fmt.Fprint(out,"\r\n[Janus: exclusive session — observe only. Ctrl-] q detaches.]\r\n")}
+                controlNotice()
+            }
             for _,event:=range pendingOutput{if err:=writeOutput(event);err!=nil{return err}};pendingOutput=nil;pendingBytes=0
             if exitCode!=nil{return finish(*exitCode)}
-            if len(earlyInput)>0&&!client.Multiplex()&&client.CanControl(){if err:=client.TerminalInput(earlyInput);err!=nil{return err}}
+            if len(earlyInput)>0{
+                // Track a paste that began during terminal negotiation, even
+                // when early input must be discarded on a shared session.
+                if client.Multiplex(){keys.feed(earlyInput,false);keys.changeEpoch()}else{
+                    data,_:=keys.feed(earlyInput,true)
+                    data=append(data,keys.flush(true)...)
+                    if len(data)>0{if err:=client.TerminalInput(data);err!=nil{return err}}
+                }
+            }
             readerStarted=true;inputStream:=input;go func(){defer close(readerDone);readTerminal(ctx,in,inputStream,failed,client)}()
             if c,r,e:=term.GetSize(int(out.Fd()));e==nil&&client.CanControl(){if err:=client.TerminalResize(c,r);err!=nil{failedWrite(err)}}
         case event:=<-events:
@@ -193,22 +213,22 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
             }
             if event.Exit{exitCode=&event.Code;exitLastSeq=event.LastSeq;if opened==nil{return finish(event.Code)}}
         case packet:=<-nextInput:
-            data:=packet.data
-            if client.Multiplex(){
-                if keyPacket.epoch!=packet.epoch{keys.sequence=nil}
-                keyPacket=packet
-                if !keyFlush.Stop(){select{case <-keyFlush.C:default:}}
-                keyFlush.Reset(250*time.Millisecond)
-                wasPrefix:=keys.prefix
-                var actions []string;data,actions=keys.feed(data,packet.control&&packet.epoch==client.Attachment().Epoch&&client.CanControl())
-                if keys.prefix&&!wasPrefix{writeAgentControlNotice(out,"local menu")}else if wasPrefix&&!keys.prefix{controlNotice()}
-                for _,action:=range actions{
-                    if action=="detach"{return nil}
-                    if action=="help"{controlNotice();continue}
-                    request,stop:=context.WithTimeout(ctx,5*time.Second);var actionErr error
-                    if action=="takeover"{actionErr=client.AcquireTerminal(request,true)}else{actionErr=client.ReleaseTerminal(request)};stop()
-                    if actionErr!=nil{fmt.Fprintf(out,"\r\n[Janus: %s]\r\n",safeAgentText(actionErr.Error()))}
+            if keyPacket.epoch!=packet.epoch{keys.changeEpoch()}
+            keyPacket=packet
+            wasPrefix:=keys.prefix
+            data,actions:=keys.feed(packet.data,packet.control&&packet.epoch==client.Attachment().Epoch&&client.CanControl())
+            keyFlush.Stop()
+            if keys.legacy&&keys.prefix{keyFlush.Reset(time.Second)}else if len(keys.sequence)>0{keyFlush.Reset(250*time.Millisecond)}
+            if !keys.legacy&&keys.prefix&&!wasPrefix{writeAgentControlNotice(out,"local menu")}else if !keys.legacy&&wasPrefix&&!keys.prefix{controlNotice()}
+            for _,action:=range actions{
+                if action=="mouse"{
+                    if err:=modes.setMouse(!modes.agentMouse);err!=nil{return err}
+                    controlNotice();continue
                 }
+                if action=="detach"{return nil}
+                request,stop:=context.WithTimeout(ctx,5*time.Second);var actionErr error
+                if action=="takeover"{actionErr=client.AcquireTerminal(request,true)}else{actionErr=client.ReleaseTerminal(request)};stop()
+                if actionErr!=nil{fmt.Fprintf(out,"\r\n[Janus: %s]\r\n",safeAgentText(actionErr.Error()))}
             }
             queueInput(data,packet.epoch)
         case <-keyFlush.C:

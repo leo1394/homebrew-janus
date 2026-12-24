@@ -102,6 +102,10 @@ func TestPolicyTransportLock(t *testing.T){
     defer os.RemoveAll(dir)
     h:=transportHost{dir:dir,uid:uint32(os.Getuid())}
     if _,err=h.lockApprovalAddress();!errors.Is(err,ErrService){t.Fatal("missing service",err)}
+    listener,err:=approval.PublishStatus(dir,approval.HostPolicy{Mode:approval.Private},true,"host.example:28443","100.64.0.1:28443",func()bool{return true})
+    if err!=nil{t.Fatal(err)}
+    if _,err=h.lockApprovalAddress();!errors.Is(err,ErrPairing){t.Fatal("stale pairing accepted",err)}
+    listener.Close()
     for _,endpoint:=range []string{"","host.example:28443"}{
         l,err:=approval.PublishStatus(dir,approval.HostPolicy{Mode:approval.Private},true,endpoint,"100.64.0.1:28443",func()bool{return false})
         if err!=nil{t.Fatal(err)}

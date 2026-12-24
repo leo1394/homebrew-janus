@@ -34,22 +34,22 @@ func setup() throws {
     app.setActivationPolicy(.regular)
     app.activate(ignoringOtherApps: true)
     let panel = NSOpenPanel()
-    panel.title = "Janus 授权 · Mac 推送设置"
-    panel.message = "选择 Janus Sandbox 专用的 Apple .p8 文件。确认后将签名密钥保存在本机登录钥匙串，供 Janus 推送使用。"
+    panel.title = "Janus Approval · Set Up Push Notifications"
+    panel.message = "Select the Apple .p8 file for Janus Sandbox. After confirmation, Janus will store the signing key in this Mac’s login Keychain for push notifications."
     panel.allowedContentTypes = [UTType(filenameExtension: "p8")!]
     panel.allowsMultipleSelection = false
     panel.canChooseDirectories = false
     guard panel.runModal() == .OK, let url = panel.url else { fail("Setup cancelled") }
     let name = url.deletingPathExtension().lastPathComponent
     let alert = NSAlert()
-    alert.messageText = "确认 Janus Sandbox 密钥"
-    alert.informativeText = "仅用于 com.janus.ai.approval.dev\n团队 9DL29GTL2M\n请核对 Key ID。密钥将保留在本机钥匙串，不会发送到 Builder。"
+    alert.messageText = "Confirm Janus Sandbox Key"
+    alert.informativeText = "For com.janus.ai.approval.dev only\nTeam 9DL29GTL2M\nVerify the Key ID. The key stays in this Mac’s Keychain and is never sent to Builder."
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 26))
     field.placeholderString = "Apple Key ID"
     if name.hasPrefix("AuthKey_") { field.stringValue = String(name.dropFirst(8).prefix(10)) }
     alert.accessoryView = field
-    alert.addButton(withTitle: "导入钥匙串")
-    alert.addButton(withTitle: "取消")
+    alert.addButton(withTitle: "Import into Keychain")
+    alert.addButton(withTitle: "Cancel")
     guard alert.runModal() == .alertFirstButtonReturn else { fail("Setup cancelled") }
     let id = field.stringValue
     guard id.utf8.count == 10, id.allSatisfy({ $0.isASCII && ($0.isUppercase || $0.isNumber) }) else { fail("Invalid Key ID") }

@@ -20,7 +20,9 @@ func setCredentialInput(cmd *cobra.Command,value string)error{
 
 func withCredentialInput(cmd *cobra.Command)*cobra.Command{
     var input string
-    cmd.Flags().StringVar(&input,"input","auto",inputHelp)
+    help:=inputHelp
+    if cmd.Name()=="connect"{help="Input mode: auto, gui or tty. In a private terminal, Agent MFA digits are visible and passwords are hidden. Does not change approvals."}
+    cmd.Flags().StringVar(&input,"input","auto",help)
     cmd.RegisterFlagCompletionFunc("input",func(*cobra.Command,[]string,string)([]string,cobra.ShellCompDirective){
         return []string{"auto","gui","tty"},cobra.ShellCompDirectiveNoFileComp
     })

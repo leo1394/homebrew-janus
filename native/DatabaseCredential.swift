@@ -204,7 +204,7 @@ func runDatabaseCredential() -> Never {
             secret = try authorizedSecret(authorize: {
                 if (provider == "mysql" || isPostgres), sqlDatabase.isEmpty, sqlAccess.isEmpty,
                    let name = deviceName, let id = request["deviceID"] {
-                    let transport = tlsMode == "disabled" ? "TLS 已关闭" : "TLS " + tlsMode
+                    let transport = tlsMode == "disabled" ? "TLS disabled" : "TLS " + tlsMode
                     return DualApproval.authorizeConnection(reason + transportNotice, binding, parent, id: id, name: name,
                                                             kind: provider, namespace: namespace, database: targetDatabase, transport: transport)
                 }

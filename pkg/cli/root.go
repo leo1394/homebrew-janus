@@ -132,7 +132,7 @@ func New(options Options) (*cobra.Command, error) {
         rows,err:=savedDevices(s)
         if err!=nil{return janus.Profile{},err}
         if len(args)>0{return resolve(rows,args[0])}
-        if cmd.Name()=="connect" && emptyAgent { filtered:=[]janus.Profile{};for _,p:=range rows{if p.IsAgent(){filtered=append(filtered,p)}};rows=filtered }
+        if cmd.Name()=="connect" && (emptyAgent||cmd.Flags().Changed("mouse")) { filtered:=[]janus.Profile{};for _,p:=range rows{if p.IsAgent(){filtered=append(filtered,p)}};rows=filtered }
         return pickSavedDevice(cmd,rows,"Select device")
     }
     completeDevice:=func(cmd *cobra.Command,args []string,toComplete string)([]string,cobra.ShellCompDirective){
@@ -144,7 +144,7 @@ func New(options Options) (*cobra.Command, error) {
         }else{rows,err=savedDevices(s)}
         if err!=nil{return nil,cobra.ShellCompDirectiveNoFileComp}
         out:=[]string{}
-        for _,p:=range rows{if cmd.Name()=="connect" && emptyAgent && !p.IsAgent(){continue};for _,v:=range []string{displayID(p.ID),p.Name}{if strings.HasPrefix(strings.ToLower(v),strings.ToLower(toComplete)){out=append(out,v)}}}
+        for _,p:=range rows{if cmd.Name()=="connect" && (emptyAgent||cmd.Flags().Changed("mouse")) && !p.IsAgent(){continue};for _,v:=range []string{displayID(p.ID),p.Name}{if strings.HasPrefix(strings.ToLower(v),strings.ToLower(toComplete)){out=append(out,v)}}}
         return out,cobra.ShellCompDirectiveNoFileComp
     }
     adapters:=[]deviceConnectionAdapter{
@@ -166,6 +166,12 @@ func New(options Options) (*cobra.Command, error) {
     }
     var connectMobileDevices bool
     connectCommand:=&cobra.Command{Use:"connect [ID|NAME]",Short:"Connect using the saved device's platform and type.",Long:"Open an SSH terminal, PostgreSQL, MySQL or mobile SQLite session, or an A2X agent session through the device connection adapter. With no target, select from all devices; --empty filters the selector to AI agents and creates a new session. Agents resume a sole available session, always show a selector for multiple sessions, or create one when none exists.",Args:cobra.MaximumNArgs(1),Example:"  janus connect\n  janus connect server-name\n  janus connect --empty",ValidArgsFunction:completeDevice,RunE:func(cmd *cobra.Command,args []string)error{
+        mouseSet:=cmd.Flags().Changed("mouse")
+        if mouseSet{
+            mouse,_:=cmd.Flags().GetString("mouse")
+            if mouse!="local"&&mouse!="agent"{return errors.New("--mouse must be local or agent")}
+            if localSSH||connectMobileDevices||cmd.Flags().Changed("database"){return errors.New("--mouse requires an AI agent device")}
+        }
         if localSSH&&(emptyAgent||exclusiveAgent||connectMobileDevices||shareMCP!=""||cmd.Flags().Changed("database")){return errors.New("--local-ssh requires an SSH terminal")}
         if exclusiveAgent{emptyAgent=true}
         if connectMobileDevices&&cmd.Flags().Changed("database"){return errors.New("--database requires a PostgreSQL or MySQL device")}
@@ -173,13 +179,15 @@ func New(options Options) (*cobra.Command, error) {
             id,err:=s.DatabaseAlias(args[0]);if err!=nil{return err};if id!=""{args=[]string{id}}
         }
         if connectMobileDevices&&(emptyAgent||shareMCP!=""){return errors.New("--mobile cannot be combined with agent options")}
-        if !localSSH&&!emptyAgent&&shareMCP==""{if handled,err:=mobileConnectSelection(cmd,s,mobileRuntime,args,connectMobileDevices,adapters);handled{return err}}
+        if !localSSH&&!emptyAgent&&!mouseSet&&shareMCP==""{if handled,err:=mobileConnectSelection(cmd,s,mobileRuntime,args,connectMobileDevices,adapters);handled{return err}}
         p,err:=selectProfile(cmd,args);if err!=nil{return err};if !p.IsSQLite(){p,err=s.Get(p.ID);if err!=nil{return err}}
         if localSSH&&p.DeviceType()!="ssh"{return errors.New("--local-ssh requires an SSH terminal")}
+        if mouseSet&&!p.IsAgent(){return errors.New("--mouse requires an AI agent device")}
         return connectDevice(cmd,p,adapters)
     }}
     connectCommand.Flags().StringP("database","d","","MySQL or PostgreSQL database for this connection (PostgreSQL discovers choices when omitted)")
     connectCommand.Flags().BoolVar(&exclusiveAgent,"exclusive",false,"Create an agent session with observe-only access for other connections")
+    connectCommand.Flags().String("mouse","local","Agent terminal mouse handling: local selection or agent reporting (Ctrl-] then m to switch)")
     connectCommand.Flags().BoolVar(&emptyAgent,"empty",false,"Create a new agent session")
     connectCommand.Flags().StringVar(&shareMCP,"share-mcp","","Explicit local MCP stdio server and tool allowlist JSON (agent only)")
     connectCommand.RegisterFlagCompletionFunc("share-mcp",completeShareFile)

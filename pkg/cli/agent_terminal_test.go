@@ -56,7 +56,7 @@ func TestAgentTerminalPTYHelper(t *testing.T){
                     respond(m.ID,map[string]any{});if mode=="eof"{serverDone<-nil;return};continue
                 }
                 // Output before the open response must be consumed, never deadlock.
-                notify("terminal.data",map[string]string{"sessionId":"s","data":base64.StdEncoding.EncodeToString([]byte("\x1b[31mREADY\x1b[0m\r\n"))})
+                notify("terminal.data",map[string]string{"sessionId":"s","data":base64.StdEncoding.EncodeToString([]byte("\x1b[?1000;1006;2004h\x1b[31mREADY\x1b[0m\r\n"))})
                 if err:=respond(m.ID,map[string]any{});err!=nil{serverDone<-err;return}
                 enc.Encode(map[string]any{"jsonrpc":"2.0","id":"tool-1","method":"clientTool.call","params":map[string]any{"sessionId":"s","name":"approved","arguments":map[string]any{}}})
             case "agent.info":
@@ -99,7 +99,11 @@ func TestAgentTerminalPTYHelper(t *testing.T){
                     continue
                 }
                 if len(m.ID)!=0{t.Error("input is not notification")}
-                var p struct{Data string};json.Unmarshal(m.Params,&p);b,_:=base64.StdEncoding.DecodeString(p.Data);if strings.Contains(string(b),"x"){input=true}
+                var p struct{Data string};json.Unmarshal(m.Params,&p);b,_:=base64.StdEncoding.DecodeString(p.Data)
+                scrollData+=string(b)
+                want:=pasteStart+"中文🙂\n\x1dm"+pasteEnd+"\x03x"
+                if !strings.HasPrefix(want,scrollData){t.Error("paste or interrupt changed");serverDone<-nil;return}
+                input=scrollData==want
             }
             if resized&&input&&toolReply{notify("terminal.exit",map[string]any{"sessionId":"s","code":0});serverDone<-nil;return}
         }
@@ -107,8 +111,8 @@ func TestAgentTerminalPTYHelper(t *testing.T){
     ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
     if err:=client.Initialize(ctx);err!=nil{t.Fatal(err)};if _,err:=client.Open(ctx,"");err!=nil{t.Fatal(err)}
     if mode=="heartbeat"{
-        err=runAgentTerminalInterval(ctx,client,os.Stdin,os.Stdout,"Test Agent",50*time.Millisecond)
-    }else{err=runAgentTerminal(ctx,client,os.Stdin,os.Stdout,"Test Agent")}
+        err=runAgentTerminalInterval(ctx,client,os.Stdin,os.Stdout,"Test Agent",50*time.Millisecond,false)
+    }else{err=runAgentTerminal(ctx,client,os.Stdin,os.Stdout,"Test Agent",false)}
     if mode=="reject"||mode=="eof"||mode=="cancel"{if err==nil{t.Fatal("rejected open succeeded")}}else if err!=nil{t.Fatal(err)}
     client.Close();if err:=<-serverDone;err!=nil&&err!=io.EOF{t.Fatal(err)}
 }
@@ -122,12 +126,14 @@ for mode in ['normal','reject','eof','cancel','scroll','heartbeat']:
  before=termios.tcgetattr(slave)
  env=os.environ.copy();env['JANUS_PTY_TEST']=mode;env['TERM']='xterm-256color';env['COLORTERM']='truecolor';env['NO_COLOR']=''
  process=subprocess.Popen([sys.argv[1],'-test.run=^TestAgentTerminalPTYHelper$'],stdin=slave,stdout=slave,stderr=slave,env=env)
- output=b'';sent=False;burstSent=False;queried=False;deadline=time.monotonic()+10
+ output=b'';sent=False;burstSent=False;queried=False;baseline=False;deadline=time.monotonic()+10
  while process.poll() is None and time.monotonic()<deadline:
   ready,_,_=select.select([master],[],[],0.05)
   if ready: output+=os.read(master,65536)
   if b'\x1b[?4m' in output and not queried:
    os.write(master,b'\x1b[>4;1m');queried=True
+  if mode=='normal' and b'\x1b[?2004$p' in output and not baseline:
+   os.write(master,b'\x1b[?1000;2$y\x1b[?1006;2$y\x1b[?2004;2$y');baseline=True
   if mode=='cancel' and b'EOF_READY' in output and not sent:
    os.kill(process.pid,signal.SIGTERM);sent=True
   if mode=='heartbeat' and b'HEARTBEAT_PENDING' in output and not sent:
@@ -144,8 +150,12 @@ for mode in ['normal','reject','eof','cancel','scroll','heartbeat']:
    os.kill(process.pid,signal.SIGWINCH)
    burstSent=True
   if mode=='normal' and b'READY' in output and not sent:
+   assert b'\x1b[?2004h' in output and b'\x1b[?1000;1006;2004h' not in output,output
+   os.write(master,b'\x1dm');sent=True
+  if mode=='normal' and b'\x1b[?1006h' in output and not burstSent:
    fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',40,100,0,0))
-   os.kill(process.pid,signal.SIGWINCH);os.write(master,b'x');sent=True
+   os.kill(process.pid,signal.SIGWINCH)
+   os.write(master,b'\x1dm\x1b[200~'+'中文🙂\n'.encode()+b'\x1dm\x1b[201~\x03x');burstSent=True
  if process.poll() is None: process.kill();raise AssertionError('PTY test timed out')
  while select.select([master],[],[],0)[0]: output+=os.read(master,65536)
  assert process.returncode==0,(mode,output)
@@ -161,7 +171,9 @@ for mode in ['normal','reject','eof','cancel','scroll','heartbeat']:
  # It is kernel transient state, not an application raw/echo setting.
  after[3]&=~termios.PENDIN;before[3]&=~termios.PENDIN
  assert after==before,('terminal state not restored',mode,before,after,output)
- if mode=='normal': assert b'\x1b[31mREADY\x1b[0m\r\n' in output,output
+ if mode=='normal':
+  assert b'\x1b[31mREADY\x1b[0m\r\n' in output,output
+  assert output.count(b'\x1b[?1000h')==1 and b'\x1b[?1006l' in output and b'\x1b[?2004l' in output,output
  os.close(master);os.close(slave)
 `
     command:=exec.Command("python3","-c",script,executable)

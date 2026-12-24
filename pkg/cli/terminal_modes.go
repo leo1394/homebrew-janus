@@ -23,6 +23,8 @@ type terminalModes struct {
     otherKeys *int
     otherKeysChanged bool
     privateBaseline map[int]bool
+    agentMouse bool
+    requestedMouse []int
 }
 func newTerminalModes(out io.Writer,otherKeys *int)*terminalModes{
     return &terminalModes{out:bufio.NewWriter(out),saved:make(map[int]bool),otherKeys:otherKeys}
@@ -36,6 +38,27 @@ func terminalPrivateMode(n int)bool{
 }
 func terminalInputMode(n int)bool{
     switch n{case 9,1000,1001,1002,1003,1004,1005,1006,1007,1015,1016,2004:return true};return false
+}
+// Focus, alternate scroll and bracketed paste are independent of mouse capture.
+var mouseModes=[]int{9,1000,1001,1002,1003,1005,1006,1015,1016}
+func(m *terminalModes)setMouse(agent bool)error{
+    // Only replay modes requested by this agent. Save inherited tracking so
+    // even a terminal that entered Janus with reporting on can select locally.
+    apply:=func(n int,final byte)error{
+        if !m.saved[n]{m.saved[n]=true;m.order=append(m.order,n)}
+        return m.emit(fmt.Sprintf("\x1b[?%d%c",n,final))
+    }
+    if agent{
+        for _,n:=range m.requestedMouse{if err:=apply(n,'h');err!=nil{return err}}
+    }else{
+        for _,n:=range mouseModes{
+            if m.privateBaseline[n]||m.agentMouse&&slices.Contains(m.requestedMouse,n){
+                if err:=apply(n,'l');err!=nil{return err}
+            }
+        }
+    }
+    m.agentMouse=agent
+    return m.out.Flush()
 }
 func(m *terminalModes)sequence(s string)error{
     body:=s[2:len(s)-1];final:=s[len(s)-1]
@@ -65,6 +88,11 @@ func(m *terminalModes)sequence(s string)error{
             for _,v:=range values{
                 n,e:=strconv.Atoi(v)
                 if e==nil&&terminalInputMode(n){if _,known:=m.privateBaseline[n];!known{continue}}
+                if e==nil&&slices.Contains(mouseModes,n){
+                    m.requestedMouse=slices.DeleteFunc(m.requestedMouse,func(mode int)bool{return mode==n})
+                    if final=='h'{m.requestedMouse=append(m.requestedMouse,n)}
+                    if !m.agentMouse{continue}
+                }
                 allowed=append(allowed,v)
             }
             if len(allowed)==0{return nil};values=allowed;s="\x1b[?"+strings.Join(values,";")+string(final)

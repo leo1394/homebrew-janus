@@ -83,15 +83,17 @@ janus credential --add iam --iam-host iam.example.com --environment test --usern
 
 `spawn`、`connect`、`rotate` 和 `credential` 支持 `--input auto|gui|tty`。默认 `auto` 在本机桌面使用窗口，在远程 SSH 会话或无桌面环境使用交互终端。`gui` 指定窗口，`tty` 指定当前前台终端。窗口被取消或输入失败会结束本次操作。
 
+Janus CLI 和原生助手默认显示英文。输入方式只决定在哪里输入。macOS 系统提供的认证提示和按钮仍可能跟随系统语言。
+
 首次 SSH 连接请独立核对 SHA-256 指纹，输入 `yes` 确认。新密码在 180 秒内输入两次，全程不回显。按 Ctrl-C 取消。数据库出现证书或明文警告时，核实后可输入 `once` 或 `remember`，直接回车取消。请勿在录屏、共享、自动化或 Agent 终端中录入密码。Janus 不接受通过参数、环境变量或标准输入管道传入的新密码。
 
-若 macOS 登录钥匙串已锁定，Janus 会在交互式登记、更新密码或连接 SSH、MySQL、PostgreSQL 时提示解锁。桌面使用系统解锁窗口。在终端确认后，Janus 先请求 macOS 使用已有授权解锁。成功后直接继续原命令。只有系统仍需要密码时，才会提示输入一次 **Runner 账户的登录钥匙串密码**（不回显）。确认和解锁共用 60 秒。出现设备密码提示时再输入目标密码。取消、超时或解锁失败会停止本次操作。Janus 不保存钥匙串密码，解锁状态由 macOS 管理。
+若 macOS 登录钥匙串已锁定，Janus 会在交互式登记、更新密码或连接 SSH、MySQL、PostgreSQL 时提示解锁。桌面使用系统解锁窗口。在终端确认后，Janus 先向 macOS 发出一次不带密码的解锁请求。若系统完成解锁，原命令会继续。只有系统仍需要密码时，才会提示输入一次 **Runner 账户的登录钥匙串密码**（不回显）。确认和解锁共用 60 秒。出现设备密码提示时再输入目标密码。取消、超时或解锁失败会停止本次操作。Janus 不读取缓存的管理员密码，不保存登录钥匙串密码。解锁状态由 macOS 管理。
 
 设备密码输入失败时，`PASSWORD_MISMATCH` 表示两次输入不一致，`INPUT_TIMEOUT` 表示超时，`INPUT_CANCELLED` 表示已取消，`INVALID_INPUT` 表示输入包含不支持的字符或长度超限。
 
-终端中的 `[Y/n]` 会显示选择，回车默认确认。若 0.6.2 在远程 Mac 上返回 `KEYCHAIN_UNLOCK_FAILED`，可在同一私有交互终端运行 `security unlock-keychain "$HOME/Library/Keychains/login.keychain-db"`，只在系统提示时输入密码。解锁成功后重试原命令。
+终端会显示 `yes`、`once`、`remember` 和 `[Y/n]` 的选择。解锁提示中回车默认确认，信任提示中直接回车取消。若 0.6.2 在远程 Mac 上返回 `KEYCHAIN_UNLOCK_FAILED`，可在同一私有交互终端运行 `security unlock-keychain "$HOME/Library/Keychains/login.keychain-db"`，只在系统提示时输入密码。解锁成功后重试原命令。
 
-输入方式不改变已保存凭据的审批策略。若后续连接需要本机认证，仍须在 Mac 上操作。要远程审批，请提前为支持的设备配置手机审批。非交互环境若返回 `KEYCHAIN_LOCKED`，请在 Mac 上解锁后重试。网站凭据和双因素验证码仍使用原生窗口。
+输入方式不改变已保存凭据的审批策略。若后续连接需要本机认证，仍须在 Mac 上操作。要远程审批，请提前为支持的设备配置手机审批。非交互环境若返回 `KEYCHAIN_LOCKED`，请在 Mac 上解锁后重试。网站凭据仍使用原生窗口。
 
 ## macOS 第一次连接
 
@@ -138,7 +140,16 @@ Relay、Push Gateway 和独立 APNs 服务由同级项目 `janus-app-notificatio
 
 手机审批默认通过 Tailscale 私网。启用自托管 Janus Approval Relay 验收版后，可用 `janus approval pair --transport relay --inline` 生成一次性二维码。iPhone 无需连接 Tailscale 即可扫码，原私网配对仍可使用。
 
-使用支持策略的同版签名 CLI 和原生助手。修改前请断开可复用连接，修改本身需要本机 Touch ID 或系统密码。直接执行 `janus approval set` 可交互选择设备和方式。
+使用同版签名 CLI 和原生助手。修改前请断开所选设备的可复用连接。执行 `janus approval set`，用空格多选设备、A 全选、回车确认，再选统一的授权方式。红色 `[-]` 项不可选，按提示先完成配置。手机门限至少需要两部不同的已配对手机。
+
+桌面默认通过 macOS 系统窗口验证身份。通过 SSH 管理 Runner 时，在私有前台终端显式执行 `janus approval set --input tty`。核对整批设备、目标和授权方式后，按提示输入 **Runner 当前本地账户的 macOS 登录密码**。原生助手调用 Open Directory 核验一次，不保存密码。登录钥匙串若已锁定，按单独的解锁提示处理。钥匙串解锁不能代替身份验证。连接设备时原有的审批要求保持不变。
+
+```sh
+janus approval set --input tty
+janus approval set DEVICE_A DEVICE_B --mode either --input tty
+```
+
+每次修改前检查全部目标。若某次写入失败，Janus 会尝试恢复本批已写入的策略。若提示恢复失败或命令中断，请用 `janus approval show ID` 逐台核对。多设备的 `--json` 返回数组。
 
 新设备默认使用 `local`。切换到 `remote`、`either`、`both` 或 `quorum` 前，先运行 `janus approval transport show`。当前启用的通道至少要有一个通知地址。私网使用 `sudo janus approval transport set private --private-endpoint https://host.example:28443`，中继使用 `sudo janus approval transport set relay --relay-origin https://relay.example`。请替换为实际证书域名和端口或已注册的中继地址。改址后用原手机重新扫码配对。服务不可用或缺少地址时，原策略保持不变，仍可切回 `local`。
 
@@ -167,6 +178,15 @@ janus approval pair --phone-ip 100.64.0.22 --inline
 janus approval approvers
 janus approval set DEVICE_ID --mode quorum --threshold 2
 ```
+
+`janus approval approvers` 依次显示手机角色（主手机 `Primary` 或其他配对手机 `Secondary`）、配对端点、公钥指纹和本机备注。`gateway` 表示通过网关配对。私网配对会显示手机的 Tailscale 地址。指纹通常显示审批公钥 SHA-256 的前 16 位。配对协议不提供手机名称或型号。可用以下命令添加或移除本机备注，将 `FINGERPRINT` 换成列表中的指纹。
+
+```sh
+janus approval approvers label FINGERPRINT "工作 iPhone"
+janus approval approvers clear-label FINGERPRINT
+```
+
+备注只在当前 Mac 上显示，按完整公钥指纹保存。更换密钥后需要重新核对并命名。备注不能用于选择审批人。
 
 可用 `--approvers FINGERPRINT_1,FINGERPRINT_2` 指定审批名单。默认单手机模式使用主手机，门限模式使用设置时全部已配对的不同手机公钥。每把公钥只计一票，最多 16 把。后续配对不会自动更改已有名单。请由管理员核实每部手机属于不同审批人。证书或公钥更换后需重新核对并设置相应策略。
 
@@ -225,7 +245,15 @@ janus spawn agent user@example.com -p 22 --agent-transport stdio
 支持交互终端的实例可直接进入 Agent 界面，任务型实例通过本机连接服务调用。
 Agent 设备显示为 `PLATFORM=a2x`，类型由远端服务确认。
 
-服务端要求双因素验证时，在原生窗口输入 6 位验证码，验证码不保存。
+Agent 终端默认使用 `--mouse local`。拖选文本后，用本机终端的复制、粘贴快捷键（macOS 上为 ⌘C、⌘V）或右键菜单。菜单内容由终端应用决定。Ctrl+C 仍发送给远端。只读会话可在本地复制，粘贴内容不会发送给 Agent。
+
+需要在 Agent 中点击或拖动时，运行 `janus connect --mouse agent ID`。会话内按 Ctrl+]，再按 m 切换模式。鼠标透传需要终端支持查询原有鼠标模式。Agent 请求分段粘贴（bracketed paste）且本地终端支持模式查询时，Janus 会保留粘贴边界，不把其中的内容当成本地快捷键。Janus 不额外发送回车。
+
+在 Agent 会话列表中停止或删除会话时，输入 y 后按回车确认。直接回车或按 Esc 取消。
+
+在 macOS 上，使用 `janus connect AGENT_ID --input tty` 可在私有前台终端完成 Agent 双因素验证。服务端要求验证时，6 位数字逐位回显，退格可修改，Ctrl-U 清空，回车提交，Ctrl-C 取消。结束时会擦除输入行上的数字，终端录制仍可能保留内容。Janus 不保存验证码。
+
+默认 `auto` 在本机桌面使用弹窗，在交互式 SSH 终端使用命令行。可用 `--input gui` 指定弹窗。输入方式不改变已保存 SSH 凭据的审批要求。
 默认不共享本机 MCP 工具，仅通过 `--share-mcp` 显式允许的工具可用。
 机器调用可使用 `janus agent info|status|send`，结果以 JSON 输出。
 具体能力取决于远端 Agent 服务。

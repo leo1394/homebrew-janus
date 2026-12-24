@@ -16,7 +16,8 @@ func trace(_ phase: String) {
 if CommandLine.arguments == [CommandLine.arguments[0], "selector-input-source"] { runSelectorInputSource() }
 trace("helper_entered")
 trace("helper_revision_identity_v5")
-let useChinese = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+// Keep Janus prompts consistent with the CLI until it offers a language setting.
+let useChinese = false
 func localized(_ english: String, _ chinese: String) -> String { useChinese ? chinese : english }
 func loginKeychain() throws -> SecKeychain {
     trace("keychain_open_start")
@@ -38,7 +39,7 @@ func credentialKeychain(input: String, parent: pid_t, allowUnlock: @autoclosure 
         }, unlock: { request in
             switch request {
             case .dialog: return SecKeychainUnlock(keychain, 0, nil, false)
-            case .session: return SecKeychainUnlock(keychain, 0, nil, true)
+            case .withoutPassword: return SecKeychainUnlock(keychain, 0, nil, true)
             case .password(let bytes): return SecKeychainUnlock(keychain, UInt32(bytes.count), bytes.baseAddress, true)
             }
         })
@@ -97,27 +98,39 @@ func item(_ keychain: SecKeychain, _ service: String, _ user: String) throws -> 
     }
 }
 func authorize(_ reason: String, parent: pid_t) -> Bool {
+    ownerVerificationFailure(reason, parent: parent) == nil
+}
+func ownerVerificationFailure(_ reason: String, parent: pid_t) -> ApprovalPolicy.PolicyError? {
     trace("authentication_context_start")
     let context = LAContext()
     context.touchIDAuthenticationAllowableReuseDuration = 0
     defer { context.invalidate() }
     var error: NSError?
     trace("authentication_policy_start")
-    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else { return false }
+    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else { return .unavailable }
     trace("authentication_policy_complete")
     let lock = NSLock()
     var result: Bool?
+    var failure: ApprovalPolicy.PolicyError = .denied
     trace("authentication_submitted") // System API has no window-shown callback.
-    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { allowed, _ in
-        lock.lock(); result = allowed; lock.unlock()
+    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { allowed, error in
+        lock.lock(); defer { lock.unlock() }
+        result = allowed
+        if let error = error as? LAError {
+            switch error.code {
+            case .userCancel, .appCancel, .systemCancel: failure = .cancelled
+            case .notInteractive, .invalidContext: failure = .unavailable
+            default: break
+            }
+        }
     }
     let deadline = Date(timeIntervalSinceNow: 180)
     while Date() < deadline && getppid() == parent {
-        lock.lock(); let answer = result; lock.unlock()
-        if let answer { trace("authentication_completed"); return answer }
+        lock.lock(); let answer = result, rejected = failure; lock.unlock()
+        if let answer { trace("authentication_completed"); return answer ? nil : rejected }
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
     }
-    return false
+    return getppid() == parent ? .timeout : .cancelled
 }
 #if JANUS_IDENTITY_MIGRATOR
 runIdentityMigration()
@@ -160,7 +173,8 @@ if args.count == 2 && args[1] == "--exclusive-recovery" {
 }
 if args.count == 2 && args[1] == "--approval-policy" { ApprovalPolicy.command() }
 if args.count == 2 && args[1] == "--database-credential" { runDatabaseCredential() }
-if args.count == 2 && args[1] == "--agenux-mfa" { runAgenuxMFA() }
+if args.count == 2 && args[1] == "--agenux-mfa" { runAgenuxMFA(terminal: false) }
+if args.count == 2 && args[1] == "--agenux-mfa-tty" { runAgenuxMFA(terminal: true) }
 if args.count == 2 && args[1] == "--build-info" {
     print("janus-keychain identity-v5")
     exit(0)
@@ -495,16 +509,13 @@ catch {
 }
 
 // One-time codes never enter Keychain, environment variables, files or logs.
-func runAgenuxMFA() -> Never {
+func runAgenuxMFA(terminal: Bool) -> Never {
     do {
         let parent = getppid()
         let team = try migrationTeam(currentHelperIdentifier)
         _ = try checkedMigrationParent(parent, team, expectedIdentifier: "com.janus.ai.confidential.cli")
         var output = stat()
         guard fstat(STDOUT_FILENO, &output) == 0, output.st_mode & S_IFMT == S_IFIFO else { exit(1) }
-        let app = NSApplication.shared
-        installDialogEditingMenu()
-        app.setActivationPolicy(.accessory)
         let context = ProcessInfo.processInfo.environment
         let target = context["JANUS_MFA_TARGET"] ?? ""
         let kind = context["JANUS_MFA_TYPE"] ?? ""
@@ -514,7 +525,23 @@ func runAgenuxMFA() -> Never {
               target.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value < 127 }),
               kind.isEmpty || kind.range(of: identifier, options: .regularExpression) != nil,
               instance.isEmpty || instance.range(of: identifier, options: .regularExpression) != nil else { exit(1) }
-        let chinese = localized("en", "zh") == "zh"
+        let chinese = useChinese
+        if terminal {
+            let name = agentDisplayName(kind, chinese: chinese)
+            let agent = instance.isEmpty || instance == "default" ? name : "\(name) (\(instance))"
+            do {
+                var code = try CredentialTerminal(parent: parent).agentCode("\(agent)\n\(target)")
+                defer { code.resetBytes(in: 0..<code.count) }
+                _ = try checkedMigrationParent(parent, team, expectedIdentifier: "com.janus.ai.confidential.cli")
+                FileHandle.standardOutput.write(code)
+            } catch CredentialInputError.cancelled { exit(2) }
+            catch CredentialInputError.invalid { exit(3) }
+            catch CredentialInputError.timeout { exit(4) }
+            exit(0)
+        }
+        let app = NSApplication.shared
+        installDialogEditingMenu()
+        app.setActivationPolicy(.accessory)
         let (dialog, field) = makeAgentVerificationDialog(target: target, kind: kind, chinese: chinese, instance: instance)
         dialog.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         let deadline = Date(timeIntervalSinceNow: 180)

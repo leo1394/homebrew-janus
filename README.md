@@ -83,15 +83,17 @@ janus credential --add iam --iam-host iam.example.com --environment test --usern
 
 Use `--input auto|gui|tty` with `spawn`, `connect`, `rotate` and `credential`. The default `auto` selects the local desktop dialog or the foreground terminal for SSH and headless sessions. Use `gui` or `tty` to choose explicitly. Cancellation and input errors end the attempt.
 
+The Janus CLI and native helper use English by default in both input modes. Authentication instructions and buttons provided by macOS may follow the system language.
+
 Verify a new SSH host's SHA-256 fingerprint independently before typing `yes`. Enter a new password twice within 180 seconds with echo off. Press Ctrl-C to cancel. For database certificate or plaintext warnings, check the details before typing `once` or `remember`. Enter cancels. Avoid recorded, shared, CI and agent terminals. Janus does not accept new passwords through arguments, environment variables or stdin pipes.
 
-If the macOS login Keychain is locked, Janus prompts to unlock it during interactive enrollment, rotation or an SSH, MySQL or PostgreSQL connection. Desktop mode uses the system dialog. After you confirm in a terminal, Janus asks macOS to use existing authorization first. If macOS still needs a password, enter the **runner account's login Keychain password** once with echo off. Confirmation and unlock share a 60-second deadline. Wait for the separate device prompt before entering a device password. Cancellation, timeout or failure stops the attempt. Janus does not store the Keychain password. macOS controls how long the Keychain stays unlocked.
+If the macOS login Keychain is locked, Janus prompts to unlock it during interactive enrollment, rotation or an SSH, MySQL or PostgreSQL connection. Desktop mode uses the system dialog. After you confirm in a terminal, Janus first requests an unlock from macOS without supplying a password. If macOS still needs a password, enter the **runner account's login Keychain password** once with echo off. Confirmation and unlock share a 60-second deadline. Wait for the separate device prompt before entering a device password. Cancellation, timeout or failure stops the attempt. Janus does not retrieve a cached administrator password or save the login Keychain password. macOS controls how long the Keychain stays unlocked.
 
 For device passwords, `PASSWORD_MISMATCH` means the two entries differed, `INPUT_TIMEOUT` means the prompt expired, `INPUT_CANCELLED` means entry was cancelled, and `INVALID_INPUT` indicates unsupported characters or excessive length.
 
-The terminal shows your choice at `[Y/n]`. Enter accepts the default. If 0.6.2 reports `KEYCHAIN_UNLOCK_FAILED` on a remote Mac, run `security unlock-keychain "$HOME/Library/Keychains/login.keychain-db"` in the same private interactive terminal. Enter the password only at the system prompt. After unlocking, retry the original command.
+The terminal echoes `yes`, `once`, `remember` and your `[Y/n]` choice. Enter accepts the unlock default and cancels trust prompts. If 0.6.2 reports `KEYCHAIN_UNLOCK_FAILED` on a remote Mac, run `security unlock-keychain "$HOME/Library/Keychains/login.keychain-db"` in the same private interactive terminal. Enter the password only at the system prompt. After unlocking, retry the original command.
 
-Input selection leaves existing approvals unchanged. Local authentication still requires access to the Mac. Configure phone approval for supported devices in advance for subsequent remote access. If a noninteractive request returns `KEYCHAIN_LOCKED`, unlock the login Keychain on the Mac before retrying. Website passwords and MFA codes still use the native UI.
+Input selection leaves existing approvals unchanged. Local authentication still requires access to the Mac. Configure phone approval for supported devices in advance for subsequent remote access. If a noninteractive request returns `KEYCHAIN_LOCKED`, unlock the login Keychain on the Mac before retrying. Website passwords still use the native UI.
 
 ## First connection on macOS
 
@@ -142,13 +144,31 @@ Relay, Push Gateway and the standalone APNs service now live in the separate `ja
 
 Phone approval defaults to private Tailscale access. With the self-hosted Janus Approval Relay pilot enabled, use `janus approval pair --transport relay --inline` for a one-time QR invitation. The iPhone can pair without Tailscale and retain its private connection option.
 
-Use matching signed builds of the CLI and helper. Older installations do not enforce these policies. Run `janus approval show ID_OR_NAME [--json]` to inspect a policy. Disconnect a reusable connection before changing it. Run `janus approval set` for interactive selection or `janus approval set ID_OR_NAME --mode either` for an explicit change. Every change requires local owner authentication.
+Use matching signed builds of the CLI and helper. Older installations do not enforce these policies. Run `janus approval show ID_OR_NAME [--json]` to inspect a policy. Disconnect a reusable connection before changing it. Run `janus approval set` and use Space to toggle devices, A to select all and Enter to confirm. Choose one mode for the selection. Disabled modes are marked `[-]` in red with setup guidance. Quorum requires at least two distinct paired phones.
+
+The Mac desktop uses the system owner authentication dialog by default. Over SSH, explicitly use `janus approval set --input tty` in a private foreground terminal. Review the targets before entering the current local Mac account’s login password at the hidden prompt. The signed helper verifies it once through Open Directory without saving it. Unlocking the login Keychain is a separate step and cannot authorize a policy change. Connection approval requirements remain independent.
+
+```sh
+janus approval set --input tty
+janus approval set DEVICE_A DEVICE_B --mode either --input tty
+```
+
+Janus checks all selected devices before writing and attempts to restore earlier policies if a write fails. If recovery fails or the command is interrupted, inspect each device with `janus approval show ID`. Multiple devices return a JSON array with `--json`.
 
 Saved MySQL, PostgreSQL, SSH and A2X connections default to `local`. Choose `remote` for phone only, `either` for the first valid decision, or `both` to require the Mac and phone on the same request. Write access, credential changes, host trust and Agent MFA retain their separate checks. Mobile plugin devices are outside this policy.
 
 Before switching to a phone approval mode, run `janus approval transport show`. At least one enabled channel must have a notification address. Use `sudo janus approval transport set private --private-endpoint https://host.example:28443` with your certificate hostname and port, or `sudo janus approval transport set relay --relay-origin https://relay.example` with your registered relay origin. Pair the original phone again after changing addresses. An unavailable service or missing address leaves the policy unchanged. Switching back to `local` works offline.
 
 With the Mac approval service running, pair the primary phone using `janus approval pair --inline`. For additional phones use `janus approval pair --phone-ip TAILSCALE_IPV4 --inline`. Review `janus approval approvers` before setting `janus approval set ID_OR_NAME --mode quorum --threshold 2`. Choose a subset with `--approvers FINGERPRINT_1,FINGERPRINT_2`. Single-phone modes default to the primary. Quorum snapshots all paired keys by default, requires 2–16 distinct phone signatures and excludes the Mac. An administrator must verify separate ownership of each phone. A signed refusal before the threshold ends the request. Phone requests expire after 120 seconds. Pairing another phone never adds it to an existing policy.
+
+`janus approval approvers` lists the phone role (`Primary` or `Secondary`), pairing endpoint, signing key fingerprint and local label. The endpoint is `gateway` for gateway pairing or a Tailscale address for private pairing. The fingerprint normally shows the first 16 hexadecimal characters of the public key’s SHA-256 digest. Pairing does not supply a phone name or model.
+
+```sh
+janus approval approvers label FINGERPRINT "Work iPhone"
+janus approval approvers clear-label FINGERPRINT
+```
+
+Replace `FINGERPRINT` with the displayed value. Labels apply only on this Mac and follow the full public key fingerprint. Check and relabel a replacement key. Use fingerprints for policy changes.
 
 ## Architecture
 
@@ -206,8 +226,29 @@ new Agent session. Interactive instances open the Agent's terminal interface;
 task-only instances use the local connection service. Agent devices show
 `PLATFORM=a2x`, with their type verified by the remote server.
 
-When two-factor authentication is required, enter the six-digit code in the native
-dialog; codes are never saved. Local MCP tools are not shared unless explicitly
+Agent terminals default to `--mouse local`. Select text and use your terminal's
+copy and paste shortcuts (⌘C and ⌘V on macOS) or its context menu. The terminal
+app controls the menu. Ctrl+C still reaches the agent. Viewers can copy locally
+but cannot send pasted input.
+
+Use `janus connect --mouse agent ID` for remote clicks and dragging. Press
+Ctrl+] then m to switch during a session. Mouse forwarding requires a terminal
+that reports its initial mouse modes. When the agent enables bracketed paste
+and the terminal supports mode queries, Janus preserves paste boundaries and
+ignores local shortcuts inside pasted text. Janus adds no trailing Enter.
+
+To stop or delete sessions in the agent session picker, type y and press Enter.
+Press Enter on an empty line or Esc to cancel.
+
+On macOS, use `janus connect AGENT_ID --input tty` for Agent MFA in a private
+foreground terminal. The six digits appear as you type. Use Backspace to edit,
+Ctrl-U to clear, Enter to submit or Ctrl-C to cancel. Janus clears the digits
+from the input line and does not save the code. Terminal recordings can retain it.
+The default `auto` uses a dialog on the local desktop and terminal input over
+interactive SSH. Use `--input gui` to request the dialog. Saved SSH credential
+approvals still apply.
+
+Local MCP tools are not shared unless explicitly
 allowed with `--share-mcp`. Machine calls use `janus agent info|status|send` and
 return JSON. Available capabilities depend on the remote Agent server.
 

@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import OpenDirectory
 import Security
 
 struct ApprovalPolicy: Codable, Equatable {
@@ -67,13 +68,65 @@ struct ApprovalPolicy: Codable, Equatable {
         }
     }
 
-    enum PolicyError: String, Error { case invalid, insufficient, unpaired, declined, storage }
+    enum PolicyError: String, Error { case invalid, insufficient, unpaired, declined, storage, partial, unavailable, cancelled, timeout, denied }
+
+    private static func verifyTerminalOwner(_ reason: String, parent: pid_t) throws {
+        let uid = getuid()
+        guard uid != 0, geteuid() == uid, let entry = getpwuid(uid) else { throw PolicyError.unavailable }
+        let name = String(cString: entry.pointee.pw_name)
+        guard let node = ODNodeCreateWithNodeType(nil, nil, UInt32(kODNodeTypeLocalNodes), nil)?.takeRetainedValue(),
+              let record = ODNodeCopyRecord(node, kODRecordTypeUsers, name as CFString, [kODAttributeTypeUniqueID] as CFArray, nil)?.takeRetainedValue(),
+              let ids = ODRecordCopyValues(record, kODAttributeTypeUniqueID, nil)?.takeRetainedValue() as? [String],
+              ids == [String(uid)] else { throw PolicyError.unavailable }
+        let terminal = CredentialTerminal(parent: parent, timeout: 120)
+        let allowed = try terminal.verifyOwner(reason, account: name) { bytes in
+            guard let password = CFStringCreateWithBytesNoCopy(nil, bytes.bindMemory(to: UInt8.self).baseAddress,
+                bytes.count, CFStringBuiltInEncodings.UTF8.rawValue, false, kCFAllocatorNull) else { return false }
+            return ODRecordVerifyPassword(record, password, nil)
+        }
+        guard allowed else { throw PolicyError.denied }
+    }
+
+    struct Change {
+        let id: String
+        let key: String
+        let old: ApprovalPolicy
+        let next: ApprovalPolicy
+    }
+
+    // Keychain writes are per item. Check all revisions before the first write
+    // and restore only our own writes if a later item fails.
+    static func commit(_ changes: [Change], read: (String) throws -> ApprovalPolicy,
+                       write: (String, ApprovalPolicy) throws -> Void) throws {
+        for c in changes { guard try read(c.key) == c.old else { throw PolicyError.storage } }
+        var attempted = [Change]()
+        do {
+            for c in changes where c.old != c.next {
+                guard try read(c.key) == c.old else { throw PolicyError.storage }
+                attempted.append(c)
+                try write(c.key, c.next)
+                guard try read(c.key) == c.next else { throw PolicyError.storage }
+            }
+        } catch {
+            var restored = true
+            for c in attempted.reversed() {
+                do {
+                    if try read(c.key) == c.next { try write(c.key, c.old) }
+                    if try read(c.key) != c.old { restored = false }
+                } catch { restored = false }
+            }
+            throw restored ? PolicyError.storage : PolicyError.partial
+        }
+    }
 
     struct Phone {
         let ip: String
         let data: Data
         var id: String { DualApproval.digest(data) }
         var label: String { ip + " · " + id.prefix(16) }
+        func displayInfo(primaryIP: String) -> [String:Any] {
+            ["fingerprint": id, "endpoint": ip, "primary": ip == primaryIP]
+        }
     }
 
     struct Registry {
@@ -136,29 +189,42 @@ struct ApprovalPolicy: Codable, Equatable {
                   let op = q["op"] as? String else { throw PolicyError.invalid }
             let namespace = q["namespace"] as? String ?? ""
             if op == "phones" {
-                reply(["phones": try Registry().phones.map(\.label)])
+                let registry = try Registry()
+                reply(["phones": registry.phones.map(\.label), "primary": registry.phones.contains { $0.ip == registry.primaryIP },
+                       "phoneDetails": registry.phones.map { $0.displayInfo(primaryIP: registry.primaryIP) }])
             }
             if op == "pair", let ip = q["ip"] as? String {
-                guard authorize("为 Janus 添加审批手机 \(ip)，已有设备的授权策略保持不变", parent: parent) else { throw PolicyError.declined }
+                guard authorize(localized("Add approval phone \(ip) to Janus without changing existing device policies", "为 Janus 添加审批手机 \(ip)，已有设备的授权策略保持不变"), parent: parent) else { throw PolicyError.declined }
                 reply([:])
             }
+            let input = q["input"] as? String ?? "gui"
             if op == "show", let ids = q["ids"] as? [String] {
+                if input == "tty" { _ = try credentialKeychain(input: input, parent: parent, allowUnlock: true) }
                 var values = [String: Any]()
                 for id in ids { values[id] = try load(account(id, namespace)).summary }
                 reply(["policies": values])
             }
-            guard op == "set", let id = q["id"] as? String, let name = q["name"] as? String,
-                  let kind = q["kind"] as? String, let address = q["binding"] as? String,
-                  let mode = q["mode"] as? String, let threshold = q["threshold"] as? Int,
-                  let selection = q["approvers"] as? [String], !id.isEmpty,
-                  ["ssh","agent","mysql","postgresql"].contains(kind) else { throw PolicyError.invalid }
-            let key = account(id, namespace)
-            let old = try load(key)
-            var next = Self.local
-            var details = ""
+            // A single signed request binds the reviewed targets, mode and phone
+            // keys. There is no reusable authorization token between commands.
+            guard op == "set", let mode = q["mode"] as? String, let threshold = q["threshold"] as? Int,
+                  let selection = q["approvers"] as? [String], ["gui", "tty"].contains(input),
+                  ["local", "remote", "either", "both", "quorum"].contains(mode),
+                  mode == "quorum" || threshold == 0,
+                  mode != "local" || selection.isEmpty else { throw PolicyError.invalid }
+            let devices: [[String:String]]
+            if let batch = q["devices"] as? [[String:String]] {
+                devices = batch
+            } else if q["devices"] == nil, let id = q["id"] as? String, let name = q["name"] as? String,
+                      let kind = q["kind"] as? String, let address = q["binding"] as? String {
+                devices = [["id":id, "name":name, "kind":kind, "binding":address]]
+            } else { throw PolicyError.invalid }
+            guard !devices.isEmpty else { throw PolicyError.invalid }
+            if input == "tty" { try setKeychainInteraction(false) }
+            var selected = [Phone]()
+            var pin = ""
             if mode != "local" {
                 let registry = try Registry()
-                var selected = [Phone]()
+                pin = registry.pin
                 if selection.isEmpty {
                     selected = mode == "quorum" ? registry.phones : registry.phones.filter { $0.ip == registry.primaryIP }
                 } else {
@@ -170,20 +236,47 @@ struct ApprovalPolicy: Codable, Equatable {
                 }
                 guard !selected.isEmpty else { throw PolicyError.unpaired }
                 if mode == "quorum" && Set(selected.map(\.id)).count < threshold { throw PolicyError.insufficient }
-                next = Self(mode: mode, threshold: threshold, approvers: selected.map(\.id), hostPin: registry.pin,
-                            target: binding(kind, address), revision: UUID().uuidString)
-                guard next.valid else { throw PolicyError.invalid }
-                details = mode == "quorum" ? "（\(threshold)/\(selected.count)）" : ""
-                details += "\n" + selected.map(\.label).joined(separator: "\n")
             }
-            let change = "修改 \(kind) 设备 \(name) 的连接授权\n\(address)\n\(old.mode) → \(mode)\(details)"
-            guard authorize(change, parent: parent) else { throw PolicyError.declined }
+            var changes = [Change]()
+            var keys = Set<String>()
+            var lines = [String]()
+            for device in devices {
+                guard let id = device["id"], !id.isEmpty, let name = device["name"],
+                      let kind = device["kind"], let address = device["binding"],
+                      ["ssh","agent","mysql","postgresql"].contains(kind),
+                      [name, address, id].allSatisfy({ !$0.unicodeScalars.contains { $0.properties.generalCategory == .control || $0.properties.generalCategory == .format } })
+                    else { throw PolicyError.invalid }
+                let key = account(id, namespace)
+                guard keys.insert(key).inserted else { throw PolicyError.invalid }
+                let old = try load(key)
+                let next = mode == "local" ? Self.local : Self(mode: mode, threshold: threshold,
+                    approvers: selected.map(\.id), hostPin: pin, target: binding(kind, address), revision: UUID().uuidString)
+                guard next.valid else { throw PolicyError.invalid }
+                changes.append(Change(id: id, key: key, old: old, next: next))
+                lines.append("\(name) [\(kind)] \(address) · \(old.mode) → \(mode)")
+            }
+            let count = changes.count
+            let limit = mode == "quorum" ? " (\(threshold)/\(selected.count))" : ""
+            let title = localized("Change connection approval for \(count) device(s) to \(mode)", "将 \(count) 台设备的连接授权改为 \(mode)") + limit
+            let reason = ([title] + lines + selected.map(\.label)).joined(separator: "\n")
+            if input == "tty" {
+                try verifyTerminalOwner(reason, parent: parent)
+            } else if let failure = ownerVerificationFailure(reason, parent: parent) {
+                throw failure
+            }
             _ = try checkedMigrationParent(parent, team, expectedIdentifier: "com.janus.ai.confidential.cli")
-            guard try load(key) == old else { throw PolicyError.storage }
-            try next.save(key)
-            guard try load(key) == next else { throw PolicyError.storage }
-            reply(["policies": [id: next.summary]])
-        } catch let error as PolicyError { reply(["error": error.rawValue]) }
+            if mode != "local" {
+                let live = try Registry()
+                guard live.pin == pin, selected.allSatisfy({ phone in live.phones.contains { $0.id == phone.id && $0.ip == phone.ip } })
+                    else { throw PolicyError.unpaired }
+            }
+            try commit(changes, read: load, write: { key, policy in try policy.save(key) })
+            reply(["policies": Dictionary(uniqueKeysWithValues: changes.map { ($0.id, $0.next.summary) })])
+        } catch CredentialInputError.cancelled { reply(["error": "cancelled"]) }
+        catch CredentialInputError.timeout { reply(["error": "timeout"]) }
+        catch CredentialInputError.unavailable { reply(["error": "unavailable"]) }
+        catch CredentialInputError.invalid { reply(["error": "denied"]) }
+        catch let error as PolicyError { reply(["error": error.rawValue]) }
         catch { reply(["error": "storage"]) }
     }
 }

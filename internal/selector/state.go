@@ -138,12 +138,15 @@ func (s *pickerState) handle(input key) {
 
 func (s *pickerState) handleAction(input key) bool {
 	if s.mode == modeConfirming {
-		switch {
-		case input.kind == keyRune && (input.rune == 'y' || input.rune == 'Y'):
-			s.mode = modeConfirmed
-		case input.kind == keyEscape || input.kind == keyEnter || input.kind == keyRune && (input.rune == 'n' || input.rune == 'N'):
+		if input.kind == keyEnter && len(s.confirmation) == 0 {
+			s.mode = modeCancelled
+		} else {
+			s.handleConfirmation(input)
+		}
+		if s.mode == modeCancelled {
 			s.mode = modePicking
 			s.action = Action{}
+			s.confirmation = nil
 		}
 		return true
 	}
@@ -262,8 +265,13 @@ func (s *pickerState) handleConfirmation(input key) {
 		}
 		s.confirmation = nil
 	case keyRune:
-		if input.rune >= ' ' && input.rune != 0x7f {
-			s.confirmation = append(s.confirmation, input.rune)
+		if len(s.confirmation) < 4 {
+			answer := strings.ToLower(string(s.confirmation) + string(input.rune))
+			if strings.HasPrefix("yes", answer) || strings.HasPrefix("no", answer) {
+				s.confirmation = append(s.confirmation, input.rune)
+			} else {
+				s.confirmation = append(s.confirmation, '?')
+			}
 		}
 	}
 }

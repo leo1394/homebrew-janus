@@ -22,20 +22,20 @@ func display(_ text: String) {
     guard let image = filter.outputImage else { finish("Cannot render invitation", 1) }
     let pixels = image.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
     guard let bitmap = CIContext().createCGImage(pixels, from: pixels.extent) else { finish("Cannot render invitation", 1) }
-    window.title = "Janus 授权 · 添加这台 Mac"
+    window.title = "Janus Approval · Add This Mac"
     window.backgroundColor = .white
     window.isReleasedWhenClosed = false
     window.sharingType = .none
     let view = NSImageView(frame: NSRect(x: 67, y: 96, width: 216, height: 216))
     view.image = NSImage(cgImage: bitmap, size: view.frame.size)
     window.contentView?.addSubview(view)
-    let title = NSTextField(labelWithString: "iPhone 打开 Janus 授权，点「+」扫码")
+    let title = NSTextField(labelWithString: "Tap + in Janus Approval on iPhone to scan")
     title.font = .systemFont(ofSize: 15, weight: .semibold)
     title.textColor = .black
     title.sizeToFit()
     title.setFrameOrigin(NSPoint(x: (350-title.frame.width)/2, y: 330))
     window.contentView?.addSubview(title)
-    let note = NSTextField(labelWithString: "保持 Tailscale 在线，勾选「同时登记申请通知」\n3 分钟有效 · 关闭窗口即取消")
+    let note = NSTextField(labelWithString: "Keep Tailscale on. Enable request notifications.\nExpires in 3 minutes. Close to cancel.")
     note.maximumNumberOfLines = 2
     note.alignment = .center
     note.textColor = .darkGray

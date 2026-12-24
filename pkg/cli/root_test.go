@@ -29,6 +29,14 @@ func TestCompletionReadOnlyAndQuotedDeviceNames(t *testing.T){
     out,err=execute(t,s,"__complete","rename","Build Server","");if err!=nil||strings.Contains(out,"Build Server"){t.Fatal(out,err)}
     after,_:=os.ReadFile(filepath.Join(s.Root,"devices.json"));if !bytes.Equal(before,after){t.Fatal("completion mutated registry")}
 }
+func TestAgentMouseOption(t *testing.T){
+    s:=store.Store{Root:filepath.Join(t.TempDir(),"devices")}
+    p,_,err:=s.Add("alice","example.com",22);if err!=nil{t.Fatal(err)}
+    for _,args:=range [][]string{{"connect","--mouse","unknown"},{"connect","--mouse","agent",p.ID},{"connect","--mouse","local","--mobile"}}{
+        if _,err:=execute(t,s,args...);err==nil||!strings.Contains(err.Error(),"--mouse"){t.Fatal(args,err)}
+    }
+    if out,err:=execute(t,s,"connect","--help");err!=nil||!strings.Contains(out,"--mouse")||!strings.Contains(out,"Ctrl-]"){t.Fatal(out,err)}
+}
 func TestInvalidInputsAndSuggestions(t *testing.T){
     s:=store.Store{Root:filepath.Join(t.TempDir(),"absent")}
     for _,args:=range [][]string{{"devices","--list","--json"},{"rename","one"},{"spawn","-p","0","alice@host"},{"connect","one","two"},{"devices","--jsno"}}{if _,err:=execute(t,s,args...);err==nil{t.Fatal("invalid input accepted",args)}}

@@ -12,6 +12,7 @@ import (
     "unicode"
 
     "github.com/leo1394/homebrew-janus/internal/credentialinput"
+    "github.com/leo1394/homebrew-janus/internal/approvalplugin"
     "github.com/leo1394/homebrew-janus/internal/terminal"
     "github.com/spf13/cobra"
 )
@@ -62,6 +63,22 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
     help:=path+" --help"
     d:=failureDiagnostic{title:"Command failed: "+path+".",details:[]string{text}}
     set:=func(title,stage string,actions ...string)failureDiagnostic{d.title=title;d.stage=stage;d.actions=actions;return d}
+    if errors.Is(err,errApprovalOwner){
+        actions:=[]string{"Complete the system prompt on the Mac desktop as the account running Janus."}
+        if path=="janus approval set"||path=="janus approval policy"{
+            actions=append(actions,"Over SSH, use a private foreground terminal and the current Mac account's login password. Do not pass passwords as arguments.","janus approval set --input tty")
+        }
+        return set("Approval settings unchanged.","macOS owner verification",actions...)
+    }
+    if errors.Is(err,errApprovalStorage){
+        return set("Could not confirm approval settings.","macOS approval policy storage","Check the signed CLI and helper versions and unlock the login Keychain. Inspect each device with janus approval show ID before retrying.")
+    }
+    if errors.Is(err,approvalplugin.Missing)&&strings.HasPrefix(path,"janus approval"){
+        return set("Remote approval is not installed.","Remote approval service","Install the phone approval plugin, configure a notification address and pair a phone before changing the policy.","janus plugin install remote-approval","janus approval transport show")
+    }
+    if errors.Is(err,approvalplugin.ErrPairing)||errors.Is(err,errApprovalQuorum){
+        return set("Approval settings unchanged.","Phone pairing","Verify the configured address and pair the required phones.","janus approval transport show","janus approval pair","janus approval approvers")
+    }
     if strings.Contains(text,"[PASSWORD_MISMATCH]"){
         return set("The two passwords did not match.","Credential input","Retry and enter the same device or account password at both prompts.")
     }
@@ -164,6 +181,10 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
         return set("Command could not be started.","Command arguments","Correct the argument or option shown above. View this command's syntax:",help)
     case explicitCancellation(lower):
         d.title="Failed: "+strings.Join(strings.Fields(text)," ");d.canceled=true;return d
+    case lower=="invalid mfa entry",lower=="mfa entry timed out":
+        return set("Agent verification did not complete.","Agent MFA","Enter exactly six digits within 180 seconds. In a private terminal, press Enter to submit.")
+    case lower=="mfa terminal unavailable":
+        return set("Agent verification needs a private terminal.","Agent MFA","Check the signed helper version and use a foreground terminal with --input tty or a desktop with --input gui.")
     case strings.Contains(lower,"mfa entry cancelled or unavailable"),strings.Contains(lower,"authorization was not completed"):
         return set("Authentication was not completed.","Native verification","Retry with the native verification window visible. Cancellation and an unavailable prompt cannot be distinguished from this error.")
     case strings.Contains(lower,"keychain helper is missing"),strings.Contains(lower,"keychain helper is unavailable"):
@@ -256,6 +277,7 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
 
 func explicitCancellation(message string)bool{
     switch message{
+    case "mfa entry cancelled":return true
     case "device selection cancelled","device selection canceled","credential selection cancelled","credential selection canceled","account selection cancelled","account selection canceled","terminal selection cancelled","terminal selection canceled","session selection cancelled","session selection canceled","instance selection cancelled","instance selection canceled","session operation cancelled","session operation canceled","operation cancelled","operation canceled","context canceled":return true
     }
     return false

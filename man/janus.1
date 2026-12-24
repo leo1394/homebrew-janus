@@ -27,6 +27,26 @@ Manage phone pairing, notifications and remote approval on macOS and Ubuntu.
 Local approval is built into Core. Use janus approval to manage device policies.
 The original plugin names mobile and approval remain valid aliases.
 .TP
+.B approval set [ID|NAME ...] [--mode MODE] [--input gui|tty] [--json]
+Select one or more devices with Space, A and Enter, then choose a common policy.
+Phone modes require a configured service and paired phone. Disabled options show setup guidance.
+On macOS the desktop uses system owner authentication. Over SSH, explicitly use --input tty
+in a private foreground terminal to verify the current local Mac account's login password.
+Keychain unlock is separate. Janus does not store this password.
+Ubuntu uses its existing per-device administrative authorization. Multiple results form a JSON array.
+.TP
+.B approval show [ID|NAME] [--json]
+Inspect the saved policy for one device.
+.TP
+.B approval approvers
+On macOS, list paired phones with their roles, gateway or private endpoints, signing key fingerprints and local labels.
+.TP
+.B approval approvers label FINGERPRINT NAME
+Assign a local display name to a paired public key. Use the fingerprint shown by approval approvers.
+.TP
+.B approval approvers clear-label FINGERPRINT
+Remove the local name. Pairing and approval policies remain unchanged.
+.TP
 .B pair [ID|NAME] [--platform android|ios] [--address IP:PORT] [--pair-address IP:PORT]
 Restore a wireless mobile connection using known network history or current service
 discovery. Ping is only a hint; device identity is verified before history updates.
@@ -80,16 +100,16 @@ security patch date and CPU architecture. Paired iPhones may report the last
 version known to Xcode even when offline.
 .TP
 .B --input auto|gui|tty
-Select new password input for spawn, connect, rotate or credential.
-Auto uses a local desktop dialog or the foreground terminal in SSH and headless sessions.
+Select input for spawn, connect, rotate or credential, including Agent MFA.
+The default is auto. It uses a local desktop dialog or the foreground terminal in SSH and headless sessions.
 TTY requires a private interactive terminal. Enter the new password twice within 180 seconds with echo off.
-Verify host keys and certificate fingerprints independently. Cancel with Ctrl-C.
+Verify host keys and certificate fingerprints independently. The terminal shows yes, once and remember as you type. Cancel with Ctrl-C.
 Passwords cannot be supplied by flags, environment variables or stdin pipes.
 If the macOS login Keychain is locked, interactive enrollment, rotation and direct SSH or database connections prompt to unlock it.
-Use the system dialog or confirm in TTY mode. Janus first asks macOS to use existing authorization.
+Use the system dialog or confirm in TTY mode. After terminal confirmation, Janus first asks macOS to unlock without supplying a password. Janus never saves the login Keychain password.
 Enter the login Keychain password only if prompted. Confirmation and unlock share a 60-second deadline.
 The command resumes after unlocking. Existing approval requirements remain in effect.
-Website passwords and MFA codes still require the native UI.
+Website passwords still require the native UI.
 .TP
 .B spawn [--input auto|gui|tty] USER@HOST [-p PORT]
 Register a device or connect to its existing profile. Port defaults to 22.
@@ -151,7 +171,7 @@ Register an AI agent device and create a new Agenux session. Default transport:
 SSH subsystem agenux. The explicit stdio option uses a fixed launcher: find
 agenux in PATH, otherwise use $HOME/.local/bin/agenux, always with argument stdio.
 .TP
-.B connect [ID|NAME] [-d NAME|--database NAME] [--mobile] [--empty] [--share-mcp FILE]
+.B connect [ID|NAME] [-d NAME|--database NAME] [--mobile] [--empty] [--mouse local|agent] [--share-mcp FILE]
 Choose the connection adapter from the device platform and type.
 MySQL and PostgreSQL share a device ID across databases for each login
 within the same engine, host and port. Use -d to select the initial database.
@@ -168,12 +188,19 @@ Without a device, show all devices; --empty restricts that selector to AI agents
 SSH devices open a terminal. Agents resume a single available session, always
 select among multiple sessions (including a new-session option), or create a
 session when none exists. The last session only determines initial picker focus.
+Agent terminals default to --mouse local for native selection, copy, paste and context menus.
+Use --mouse agent for remote mouse events on terminals supporting mode queries.
+Press Ctrl-] then m to switch. Viewers can copy but cannot send input.
 --empty always creates a new agent session. Real terminals enter the native Pi
 REPL over A2X PTY with raw bytes and resize forwarding; local terminal state is
 restored on exit. TERM, COLORTERM and NO_COLOR are forwarded. Old servers must
 be upgraded for native UI. Non-TTY input uses one task.send message per line;
-/exit closes the client. Server-required MFA uses a native six-digit verification dialog
-before session selection; verification codes are not logged or persisted. A reusable master avoids another authentication request.
+/exit closes the client. On macOS, Agent MFA runs before session selection.
+Use --input tty in a private foreground terminal or --input gui for a dialog.
+TTY shows the six digits as you type. Use Backspace to edit, Ctrl-U to clear,
+Enter to submit or Ctrl-C to cancel. Janus clears the digits from the input
+line and does not save the code. Terminal recordings may retain it.
+A reusable master avoids another authentication request.
 --share-mcp explicitly shares the exact tool names in the supplied local JSON
 configuration for this connection only. Without it no local tools are shared.
 .TP

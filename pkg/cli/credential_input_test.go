@@ -32,6 +32,33 @@ func TestSpawnInputBoundaries(t *testing.T){
     }
 }
 
+type agentInputRuntime struct{
+    agentFake
+    mode string
+}
+func(r *agentInputRuntime)AgentMFA(ctx context.Context,target janus.AgentMFATarget)([]byte,error){
+    r.mode=credentialinput.Mode(ctx)
+    return r.agentFake.AgentMFA(ctx,target)
+}
+
+func TestConnectAgentMFAInputMode(t *testing.T){
+    t.Setenv("CI","1")
+    s:=store.Store{Root:filepath.Join(t.TempDir(),"registry")}
+    p,_,err:=s.AddAgentType("alice","example.test",7263,"subsystem","codex");if err!=nil{t.Fatal(err)}
+    for _,mode:=range []string{"gui","tty"}{
+        r:=&agentInputRuntime{agentFake:agentFake{mfa:true}}
+        cmd,err:=New(Options{Store:s,Runtime:r});if err!=nil{t.Fatal(err)}
+        var out bytes.Buffer
+        cmd.SetArgs([]string{"connect",p.ID,"--input",mode})
+        cmd.SetIn(strings.NewReader("/exit\n"));cmd.SetOut(&out);cmd.SetErr(&out)
+        err=cmd.Execute()
+        if mode=="tty"{
+            if err==nil||r.prompts!=0||len(r.seenProfiles)!=0{t.Fatal("CI reached interactive MFA")}
+        }else if err!=nil||r.mode!=mode||r.prompts!=1{t.Fatal(err,r.mode,r.prompts)}
+        if strings.Contains(out.String(),"fixture-code"){t.Fatal("MFA code exposed")}
+    }
+}
+
 type inputRuntime struct{
     managedFixture
     mode string

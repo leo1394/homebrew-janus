@@ -39,7 +39,7 @@ func TestPayload(t *testing.T){
         }
     }
     if len(body)>4096||json.Unmarshal([]byte(body),&msg)!=nil||msg.Route!=route||msg.Preview!=box||key!=id||
-        msg.APS.Mutable!=1||msg.APS.Sound!="default"||msg.APS.Alert.Title!="Janus 授权"||msg.APS.Alert.Body!="有新的访问申请，点按查看。"{t.Fatal("invalid APNs envelope")}
+        msg.APS.Mutable!=1||msg.APS.Sound!="default"||msg.APS.Alert.Title!="Janus Approval"||msg.APS.Alert.Body!="New access request. Tap to review."{t.Fatal("invalid APNs envelope")}
 }
 
 func TestReadBounds(t *testing.T){

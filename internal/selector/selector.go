@@ -246,7 +246,9 @@ func renderPicker(out io.Writer, state *pickerState, width int, height int) erro
 		if metadata != "" {
 			line += "  " + metadata
 		}
-		if state.selected[index] {
+		if candidate.Disabled && candidate.DisabledReason != "" {
+			line = style.Failure(clip(line, width))
+		} else if state.selected[index] {
 			if candidate.Tag != "" {
 				line += " · " + candidate.Tag
 			}
@@ -296,7 +298,7 @@ func renderPicker(out io.Writer, state *pickerState, width int, height int) erro
 		}
 		controls += " · [q/Esc] quit\r\n"
 		if state.mode == modeConfirming {
-			controls = style.Warning(fmt.Sprintf("%s %d selected? [y/N]", state.action.Label, state.selectedCount())) + "\r\n"
+			controls = style.Warning(fmt.Sprintf("%s %d selected? [y/N] (Enter to submit) ", state.action.Label, state.selectedCount())) + string(state.confirmation) + "\r\n"
 		}
 	}
 	if _, err := io.WriteString(out, controls); err != nil {

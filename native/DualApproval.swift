@@ -126,15 +126,16 @@ enum DualApproval {
         let deadline = DispatchTime.now() + .seconds(120)
         var nonce = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, 32, &nonce) == errSecSuccess else { return false }
+        // Scope is a signed protocol value matched verbatim by the approval service.
         let scope: String
         let resource: String
         switch kind {
         case "mysql":
             scope = "允许本机 Agent 只读访问，写入需另行授权"
-            resource = "此账号可访问的全部库表"
+            resource = "All databases and tables accessible to this account"
         case "postgresql":
             scope = "允许本机 Agent 只读访问当前 PostgreSQL 数据库"
-            resource = database.isEmpty ? "默认数据库" : database
+            resource = database.isEmpty ? "Default database" : database
         case "ssh":
             scope = "允许完整 SSH 交互终端访问"
             resource = "SSH"
@@ -165,8 +166,8 @@ enum DualApproval {
         }
         if ["either","both"].contains(policy.mode), decision.result() == nil {
             if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) {
-                let notice = policy.mode == "both" ? "\n本机和手机都须批准，任一方拒绝即取消" :
-                    (channels.isEmpty ? "\n手机不可用，可在本机批准" : "\n本机或已配对 iPhone 均可批准，先拒绝则取消")
+                let notice = policy.mode == "both" ? "\nBoth this Mac and your phone must approve. Either can deny the request." :
+                    (channels.isEmpty ? "\nPhone unavailable. You can approve on this Mac." : "\nRespond on this Mac or your paired iPhone. The first decision takes effect.")
                 context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason + notice) { allowed, _ in
                     decision.resolve("local", allowed)
                 }

@@ -5,6 +5,26 @@ import (
     "strings"
     "testing"
 )
+func TestTerminalLocalSelectionAndMouseToggle(t *testing.T){
+    var out bytes.Buffer;m:=newTerminalModes(&out,nil)
+    m.privateBaseline=map[int]bool{1002:true,1000:false,1006:false,1004:false,2004:false}
+    if err:=m.setMouse(false);err!=nil{t.Fatal(err)}
+    if out.String()!="\x1b[?1002l"{t.Fatal("inherited mouse capture",out.String())}
+    out.Reset()
+    for _,b:=range []byte("\x1b[?1000;1004;1006;2004h\x1b[?1000l\x1b[?1002;1016htext"){
+        if _,err:=m.Write([]byte{b});err!=nil{t.Fatal(err)}
+    }
+    if out.String()!="\x1b[?1004;2004htext"{t.Fatalf("local selection: %q",out.String())}
+    out.Reset()
+    if err:=m.setMouse(true);err!=nil{t.Fatal(err)}
+    if out.String()!="\x1b[?1006h\x1b[?1002h"{t.Fatalf("stale or unsupported mode: %q",out.String())}
+    out.Reset()
+    if err:=m.setMouse(false);err!=nil{t.Fatal(err)}
+    if out.String()!="\x1b[?1002l\x1b[?1006l"{t.Fatalf("capture still active: %q",out.String())}
+    out.Reset()
+    if err:=m.Restore();err!=nil{t.Fatal(err)}
+    if !strings.Contains(out.String(),"\x1b[?1002h")||!strings.Contains(out.String(),"\x1b[?1006l"){t.Fatal("lost inherited state",out.String())}
+}
 func TestTerminalModesScopedRecovery(t *testing.T){
     tests:=[]struct{name,input,want string}{
         {"EOF nested pushes","\x1b[>7u\x1b[>3u","\x1b[>7u\x1b[>3u\x1b[<2u"},
@@ -42,6 +62,7 @@ func TestTerminalInputModesWithoutPrivateSaveRestore(t *testing.T){
     for _,supported:=range []bool{false,true}{for _,initial:=range []bool{false,true}{
         var out bytes.Buffer;m:=newTerminalModes(&out,nil);m.privateBaseline=map[int]bool{}
         if supported{for _,n:=range []int{1000,1004,1006,2004}{m.privateBaseline[n]=initial}}
+        if err:=m.setMouse(true);err!=nil{t.Fatal(err)}
         for _,part:=range []string{"\x1b[?1000;100", "4;1006;2004h"}{if _,err:=m.Write([]byte(part));err!=nil{t.Fatal(err)}}
         if err:=m.Restore();err!=nil{t.Fatal(err)};before:=out.String();m.Restore();if out.String()!=before{t.Fatal("double restore")}
         if !supported{if out.Len()!=0{t.Fatal("unknown baseline mutated",out.String())};continue}

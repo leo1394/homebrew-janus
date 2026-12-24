@@ -14,7 +14,7 @@ import (
     "time"
 )
 
-const Generic=`{"aps":{"alert":{"title":"Janus 授权","body":"有新的访问申请，点按查看。"},"sound":"default"}}`
+const Generic=`{"aps":{"alert":{"title":"Janus Approval","body":"New access request. Tap to review."},"sound":"default"}}`
 var routePattern=regexp.MustCompile("^[0-9a-f]{32}$")
 
 func ValidPreview(value string)bool{
