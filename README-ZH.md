@@ -47,6 +47,10 @@ janus version
 
 独立安装器会为 PATH 上检测到的 Agent 注册 Janus skill。通过 Homebrew 安装或后续新增 Agent 后，运行 `janus skill install`。安装器保留已有同名 skill；Janus 注册的入口会读取当前 CLI 的指南，升级后自动生效。
 
+`janus skill install` 会扫描 PATH 中的 Pi、OpenCode、Codex、Claude Code、DeepSeek Harness、Antigravity CLI、Grok Build、Kimi Code、CodeBuddy、ZCode 和 Cursor Agent。多个 Agent 共用同一目录时只安装一份。
+
+如需导出标准 skill 供本地安装，运行 `janus skill install --output ./skills`。该命令跳过 PATH 扫描，只生成 `./skills/janus-confidential/SKILL.md`。可通过托管工具导入 `janus-confidential` 目录。请确保 Agent 的运行环境能执行 `janus skill guide`。
+
 ## Ubuntu 快速开始
 
 Ubuntu 24.04 Server 和 Desktop（amd64、arm64）使用相同的安装命令。安装器会在需要时请求管理员授权。

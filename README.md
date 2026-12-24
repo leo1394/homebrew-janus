@@ -47,6 +47,10 @@ Use `--version X.Y.Z` to select a version. Add the export lines to your shell pr
 
 The standalone installer registers the Janus skill for supported agents found on PATH. After installing with Homebrew or adding another agent, run `janus skill install`. Existing custom skills are preserved. The skill reads its guide from the installed CLI, so upgrades take effect automatically.
 
+`janus skill install` scans PATH for Pi, OpenCode, Codex, Claude Code, DeepSeek Harness, Antigravity CLI, Grok Build, Kimi Code, CodeBuddy, ZCode and Cursor Agent. Agents that share a skills directory get one copy.
+
+To export the standard skill for local installation, run `janus skill install --output ./skills`. This skips PATH discovery and writes only `./skills/janus-confidential/SKILL.md`. Import the `janus-confidential` folder with your agent manager. Ensure the agent can run `janus skill guide` in its execution environment.
+
 ## Ubuntu quick start
 
 Ubuntu 24.04 Server and Desktop use the same installer on amd64 and arm64. It requests administrator authorization when needed.

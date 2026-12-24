@@ -254,8 +254,10 @@ Show help. Command-specific --help is also supported.
 .B version | --version
 Print exactly two lines: build version/date and repository URL.
 .TP
-.B skill install
+.B skill install [--output DIR]
 Register the Janus skill in user skill directories for supported agents found on PATH. Existing custom skills are preserved.
+With --output, skip PATH discovery and export only DIR/janus-confidential/SKILL.md for local installation.
+For managed agents, import the resulting janus-confidential directory using the agent manager.
 .TP
 .B skill guide
 Print the installed version's workflow for SSH, PostgreSQL, MySQL and provider sessions.

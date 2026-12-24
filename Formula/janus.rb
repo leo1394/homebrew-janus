@@ -2,14 +2,14 @@
 class Janus < Formula
   desc "SSH hosts and AI Agents with macOS Keychain authentication"
   homepage "https://github.com/leo1394/homebrew-janus"
-  url "https://github.com/leo1394/homebrew-janus/releases/download/v0.6.5/janus_0.6.5_darwin_universal.tar.gz"
-  version "0.6.5"
-  sha256 "ce33c5b5f586ba938825f0fde4674568c69031ff25bbe8a86da7697ddd5a8287"
+  url "https://github.com/leo1394/homebrew-janus/releases/download/v0.6.6/janus_0.6.6_darwin_universal.tar.gz"
+  version "0.6.6"
+  sha256 "4546c32392a1e117d0e1e3c7ee8a157dc8c41b19cac34b1721225becbdc9a163"
   license "Apache-2.0"
 
   bottle do
-    root_url "https://github.com/leo1394/homebrew-janus/releases/download/v0.6.5"
-    sha256 cellar: :any_skip_relocation, arm64_golden_gate: "1632c13e356989ea244e8a321c65a65792fc61deedb467b2dd253169be4e711c"
+    root_url "https://github.com/leo1394/homebrew-janus/releases/download/v0.6.6"
+    sha256 cellar: :any_skip_relocation, arm64_golden_gate: "7693b4d3520575ba59e029a2a99e5defa73bcc1f0e8557ef4e07536f188f768c"
   end
 
   depends_on :macos
