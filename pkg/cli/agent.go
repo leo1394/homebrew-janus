@@ -183,7 +183,11 @@ func agentSessionTitle(session a2x.Session)string{
         title:=strings.Join(strings.Fields(safeAgentText(value))," ")
         if title!=""&&title!=session.ID{return title}
     }
-    return "Untitled session"
+    label:=strings.Join(strings.Fields(safeAgentText(session.Project))," ")
+    if label==""{label="Session"}
+    id:=[]rune(safeAgentText(session.ID));if len(id)>8{id=id[:8]}
+    if len(id)==0{return label}
+    return label+" · "+string(id)
 }
 
 func currentLastSession(sessions []a2x.Session,last string)string{

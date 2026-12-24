@@ -230,6 +230,8 @@ new Agent session. Interactive instances open the Agent's terminal interface;
 task-only instances use the local connection service. Agent devices show
 `PLATFORM=a2x`, with their type verified by the remote server.
 
+Use `janus agent session history DEVICE SESSION_ID | less` to page through Pi and OpenCode conversations when the server advertises `session.history`. Set a title with `janus agent session rename DEVICE SESSION_ID "New title"`.
+
 Agent terminals default to `--mouse local`. Select text and use your terminal's
 copy and paste shortcuts (⌘C and ⌘V on macOS) or its context menu. The terminal
 app controls the menu. Ctrl+C still reaches the agent. Viewers can copy locally

@@ -249,6 +249,8 @@ janus spawn agent user@example.com -p 22 --agent-transport stdio
 支持交互终端的实例可直接进入 Agent 界面，任务型实例通过本机连接服务调用。
 Agent 设备显示为 `PLATFORM=a2x`，类型由远端服务确认。
 
+可用 `janus agent session history DEVICE SESSION_ID | less` 分页查看支持 `session.history` 的 Pi 和 OpenCode 会话。用 `janus agent session rename DEVICE SESSION_ID "新标题"` 设置标题。
+
 Agent 终端默认使用 `--mouse local`。拖选文本后，用本机终端的复制、粘贴快捷键（macOS 上为 ⌘C、⌘V）或右键菜单。菜单内容由终端应用决定。Ctrl+C 仍发送给远端。只读会话可在本地复制，粘贴内容不会发送给 Agent。
 
 需要在 Agent 中点击或拖动时，运行 `janus connect --mouse agent ID`。会话内按 Ctrl+]，再按 m 切换模式。鼠标透传需要终端支持查询原有鼠标模式。Agent 请求分段粘贴（bracketed paste）且本地终端支持模式查询时，Janus 会保留粘贴边界，不把其中的内容当成本地快捷键。Janus 不额外发送回车。

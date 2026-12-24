@@ -16,17 +16,24 @@ import (
 func TestAgentSessionCommands(t *testing.T){
     s:=store.Store{Root:filepath.Join(t.TempDir(),"base")}
     p,_,err:=s.AddAgent("agent","host",7263,"subsystem");if err!=nil{t.Fatal(err)}
-    for _,operation:=range []string{"list","stop","delete"}{
+    for _,operation:=range []string{"list","stop","delete","rename","history"}{
         r:=&agentFake{advertised:[]string{"session."+operation}}
         cmd,err:=New(Options{Store:s,Runtime:r});if err!=nil{t.Fatal(err)}
         args:=[]string{"agent","session",operation,p.Name}
         if operation!="list"{args=append(args,"s1")}
+        if operation=="rename"{args=append(args,"部署检查")}
         var out bytes.Buffer
         cmd.SetOut(&out);cmd.SetArgs(args)
         if err=cmd.Execute();err!=nil{t.Fatal(err)}
-        if !json.Valid(out.Bytes()){t.Fatal(out.String())}
+        if operation=="history"{if out.String()!="[user]\nhello\n\n"{t.Fatal(out.String())}}else if !json.Valid(out.Bytes()){t.Fatal(out.String())}
         r.mu.Lock();methods:=strings.Join(r.methods,",");r.mu.Unlock()
         if methods!="initialize,agent.info,session."+operation{t.Fatal(methods)}
+        if operation=="history"||operation=="rename"{
+            var params map[string]string
+            if err:=json.Unmarshal(r.params[2],&params);err!=nil||params["sessionId"]!="s1"{t.Fatal(params,err)}
+            if operation=="rename"&&(len(params)!=2||params["name"]!="部署检查"){t.Fatal(params)}
+            if operation=="history"&&len(params)!=1{t.Fatal(params)}
+        }
     }
 }
 

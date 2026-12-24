@@ -204,6 +204,17 @@ A reusable master avoids another authentication request.
 --share-mcp explicitly shares the exact tool names in the supplied local JSON
 configuration for this connection only. Without it no local tools are shared.
 .TP
+.B agent session list [DEVICE]
+List Agent sessions as JSON. Use the full session ID for history and rename.
+The interactive picker shows the project and a short ID when no title or name is available.
+.TP
+.B agent session history DEVICE SESSION_ID
+Print available messages in chronological order when the server advertises session.history.
+Pipe the output to less to page through the conversation.
+.TP
+.B agent session rename DEVICE SESSION_ID TITLE
+Set a session title when the server advertises session.rename. Quote titles containing spaces.
+.TP
 .B bridge [ID|NAME]
 Bridge desktop clients to authenticated A2X/Pi sessions using newline-delimited
 JSON on stdin/stdout. Without a target, list saved agent devices as JSON.

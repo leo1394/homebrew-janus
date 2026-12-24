@@ -120,6 +120,8 @@ func agentSessionCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
             case "discover":err=call("session.discover",struct{}{},&result)
             case "external-list":err=call("session.external.list",struct{}{},&result)
             case "list":err=call("session.list",struct{}{},&result)
+            case "history":return printSessionHistory(cmd.OutOrStdout(),args[1],call)
+            case "rename":err=call("session.rename",map[string]string{"sessionId":args[1],"name":args[2]},&result)
             case "session","stop","delete":
                 if len(args)<2{return manageAgentSessions(cmd,p,operation,supported,call)}
                 err=call("session."+operation,map[string]string{"sessionId":args[1]},&result)
@@ -153,6 +155,8 @@ func agentSessionCommand(s store.Store,r janus.SSHRuntime)*cobra.Command{
     }
     root.RunE=run
     root.AddCommand(
+        &cobra.Command{Use:"history DEVICE SESSION_ID",Args:cobra.ExactArgs(2),Short:"Print available conversation history.",RunE:run},
+        &cobra.Command{Use:"rename DEVICE SESSION_ID TITLE",Args:cobra.ExactArgs(3),Short:"Set a session title.",RunE:run},
         &cobra.Command{Use:"list [DEVICE]",Args:cobra.MaximumNArgs(1),Short:"List agent sessions as JSON.",RunE:run},
         &cobra.Command{Use:"stop [DEVICE [SESSION_ID]]",Args:cobra.MaximumNArgs(2),Short:"Stop an agent session or select sessions to stop.",RunE:run},
         &cobra.Command{Use:"delete [DEVICE [SESSION_ID]]",Args:cobra.MaximumNArgs(2),Short:"Delete a stopped session or select sessions to delete.",RunE:run},
