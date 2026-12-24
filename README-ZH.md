@@ -87,6 +87,8 @@ janus credential --add iam --iam-host iam.example.com --environment test --usern
 
 若 macOS 登录钥匙串已锁定，Janus 会在交互式登记、更新密码或连接 SSH、MySQL、PostgreSQL 时提示解锁。桌面使用系统解锁窗口。终端中请在 60 秒内确认并输入一次 **Runner 账户的登录钥匙串密码**（不回显）。解锁后原命令会继续，出现设备密码提示时再输入目标密码。取消、超时或解锁失败会停止本次操作。Janus 不保存钥匙串密码，解锁状态由 macOS 管理。
 
+终端中的 `[Y/n]` 会显示选择，回车默认确认。若 0.6.2 在远程 Mac 上返回 `KEYCHAIN_UNLOCK_FAILED`，可在同一私有交互终端运行 `security unlock-keychain "$HOME/Library/Keychains/login.keychain-db"`，只在系统提示时输入密码。解锁成功后重试原命令。
+
 输入方式不改变已保存凭据的审批策略。若后续连接需要本机认证，仍须在 Mac 上操作。要远程审批，请提前为支持的设备配置手机审批。非交互环境若返回 `KEYCHAIN_LOCKED`，请在 Mac 上解锁后重试。网站凭据和双因素验证码仍使用原生窗口。
 
 ## macOS 第一次连接

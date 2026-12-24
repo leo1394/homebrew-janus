@@ -87,6 +87,8 @@ Verify a new SSH host's SHA-256 fingerprint independently before typing `yes`. E
 
 If the macOS login Keychain is locked, Janus prompts to unlock it during interactive enrollment, rotation or an SSH, MySQL or PostgreSQL connection. Desktop mode uses the system dialog. In terminal mode, confirm and enter the **runner account's login Keychain password** once within 60 seconds with echo off. The command continues after unlocking. Wait for the separate device prompt before entering a device password. Cancellation, timeout or failure stops the attempt. Janus does not store the Keychain password. macOS controls how long the Keychain stays unlocked.
 
+The terminal shows your choice at `[Y/n]`. Enter accepts the default. If 0.6.2 reports `KEYCHAIN_UNLOCK_FAILED` on a remote Mac, run `security unlock-keychain "$HOME/Library/Keychains/login.keychain-db"` in the same private interactive terminal. Enter the password only at the system prompt. After unlocking, retry the original command.
+
 Input selection leaves existing approvals unchanged. Local authentication still requires access to the Mac. Configure phone approval for supported devices in advance for subsequent remote access. If a noninteractive request returns `KEYCHAIN_LOCKED`, unlock the login Keychain on the Mac before retrying. Website passwords and MFA codes still use the native UI.
 
 ## First connection on macOS

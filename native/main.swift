@@ -40,12 +40,28 @@ func credentialKeychain(input: String, parent: pid_t, allowUnlock: @autoclosure 
             return SecKeychainUnlock(keychain, 0, nil, false)
         })
     } catch let error as LoginKeychainError {
-        if CommandLine.arguments.last == "--database-credential" { fputs("JANUS_CREDENTIAL_ERROR \(error.rawValue)\n", stderr) }
+        func report(_ code: String, _ message: String, status: OSStatus? = nil) -> Never {
+            if CommandLine.arguments.last == "--database-credential" {
+                let suffix = status.map { " \($0)" } ?? ""
+                fputs("JANUS_CREDENTIAL_ERROR \(code)\(suffix)\n", stderr)
+            }
+            let detail = status.map { " (macOS status \($0))" } ?? ""
+            fail("\(message)\(detail) [\(code.uppercased())]")
+        }
         switch error {
-        case .locked: fail("login Keychain is locked. Unlock it on the Mac before retrying. [KEYCHAIN_LOCKED]")
-        case .cancelled: fail("login Keychain unlock cancelled [KEYCHAIN_UNLOCK_CANCELLED]")
-        case .timeout: fail("login Keychain unlock timed out [KEYCHAIN_UNLOCK_TIMEOUT]")
-        case .failed: fail("could not unlock the macOS login Keychain. Check the Keychain password. [KEYCHAIN_UNLOCK_FAILED]")
+        case .locked: report("keychain_locked", "login Keychain is locked. Unlock it on the Mac before retrying.")
+        case .cancelled: report("keychain_unlock_cancelled", "login Keychain unlock cancelled")
+        case .timeout: report("keychain_unlock_timeout", "login Keychain unlock timed out")
+        case .invalid: report("keychain_unlock_failed", "invalid terminal input for login Keychain")
+        case .failed(let status):
+            switch status {
+            case errSecInteractionNotAllowed, errSecInteractionRequired:
+                report("keychain_interaction_required", "macOS requires interaction to unlock the login Keychain. Unlock it on the Mac.", status: status)
+            case errSecAuthFailed:
+                report("keychain_auth_denied", "macOS denied login Keychain authentication. Verify the login Keychain password on the Mac.", status: status)
+            default:
+                report("keychain_unlock_failed", "macOS could not unlock the login Keychain", status: status)
+            }
         }
     }
     return keychain

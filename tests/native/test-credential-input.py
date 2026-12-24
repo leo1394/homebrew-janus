@@ -1,4 +1,4 @@
-"""Exercise the production terminal reader without SSH, databases or Keychain."""
+"""Exercise production terminal and interaction policy without accessing stored credentials."""
 import os
 import pathlib
 import pty
@@ -21,7 +21,15 @@ func localized(_ english: String, _ chinese: String) -> String { english }
 let mode = CommandLine.arguments[1]
 var original = termios()
 let terminal = tcgetattr(2, &original) == 0
+let terminalUnlock = mode.hasPrefix("unlock") && !mode.hasPrefix("unlock-gui")
+func interactionAllowed() -> Bool {
+    var allowed: DarwinBoolean = false
+    precondition(SecKeychainGetUserInteractionAllowed(&allowed) == errSecSuccess)
+    return allowed.boolValue
+}
+if terminalUnlock { precondition(SecKeychainSetUserInteractionAllowed(false) == errSecSuccess) }
 func finish(_ code: Int32) -> Never {
+    if terminalUnlock && interactionAllowed() { exit(20) }
     var restored = termios()
     if terminal {
         guard tcgetattr(2, &restored) == 0,
@@ -37,6 +45,7 @@ do {
         let gui = mode.hasPrefix("unlock-gui")
         let input = gui ? "gui" : mode == "unlock-unavailable" ? "unavailable" : "tty"
         try ensureLoginKeychainUnlocked(input: input, terminal: tty, allowUnlock: { mode != "unlock-restricted" }, isUnlocked: {
+            if terminalUnlock && interactionAllowed() { exit(21) }
             checks += 1
             return mode == "unlock-open" || (attempts == 1 && mode != "unlock-still-locked")
         }, unlock: { bytes in
@@ -46,13 +55,14 @@ do {
                 guard bytes == nil else { finish(14) }
                 return mode == "unlock-gui-cancel" ? errSecUserCanceled : errSecSuccess
             }
-            guard let bytes, bytes.elementsEqual("fixture-keychain".utf8) else { finish(15) }
+            guard interactionAllowed(), let bytes, bytes.elementsEqual("fixture-keychain".utf8) else { exit(15) }
+            if mode == "unlock-interaction" { return errSecInteractionNotAllowed }
             return mode == "unlock-wrong" ? errSecAuthFailed : errSecSuccess
         })
         if mode == "unlock-open" { finish(checks == 1 && attempts == 0 ? 0 : 16) }
         guard checks == 2 && attempts == 1 else { finish(17) }
         if gui { finish(0) }
-        guard mode == "unlock" else { finish(18) }
+        guard mode == "unlock" || mode == "unlock-edit" else { finish(18) }
     }
     if mode == "trust" {
         guard try tty.choice("SHA256:example\u{1B}[2J", allowed: ["yes"]) == "yes" else { finish(10) }
@@ -68,7 +78,10 @@ catch CredentialInputError.timeout { finish(4) }
 catch CredentialInputError.unavailable { finish(5) }
 catch CredentialInputError.invalid { finish(6) }
 catch LoginKeychainError.cancelled { finish(7) }
-catch LoginKeychainError.failed { finish(8) }
+catch LoginKeychainError.failed(let status) {
+    if status == errSecInteractionNotAllowed { finish(22) }
+    finish(status == errSecAuthFailed ? 8 : 23)
+}
 catch LoginKeychainError.locked { finish(9) }
 catch LoginKeychainError.timeout { finish(19) }
 '''
@@ -95,17 +108,29 @@ def run(binary, mode, expected):
         assert not termios.tcgetattr(slave)[3] & termios.ECHO, mode
 
     try:
-        if mode in ("unlock", "unlock-decline", "unlock-control", "unlock-wrong", "unlock-still-locked", "unlock-timeout"):
+        if mode in ("unlock", "unlock-decline", "unlock-control", "unlock-wrong", "unlock-still-locked", "unlock-timeout",
+                    "unlock-edit", "unlock-interaction", "unlock-paste"):
             until(b"[Y/n]")
-            os.write(master, b"n\n" if mode == "unlock-decline" else b"\n" if mode == "unlock" else b"y\n")
-            if mode != "unlock-decline":
+            if mode == "unlock":
+                os.write(master, b"\n")
+            elif mode == "unlock-paste":
+                os.write(master, b"fixture-accidental-paste\n")
+            else:
+                reply = b"n" if mode == "unlock-decline" else b"y"
+                if mode == "unlock-edit":
+                    os.write(master, b"N\x7f")
+                    until(b"[Y/n] N\x08 \x08")
+                os.write(master, reply)
+                until((b"\x08" if mode == "unlock-edit" else b"[Y/n] ") + reply)
+                os.write(master, b"\n")
+            if mode not in ("unlock-decline", "unlock-paste"):
                 until(b"Keychain password (hidden)")
                 if mode != "unlock-timeout":
                     os.write(master, b"fixture-keychain" + (b"\x03" if mode == "unlock-control" else b"\n"))
         if mode == "trust":
             until(b"Type yes")
             os.write(master, b"yes\n")
-        elif not mode.startswith("unlock") or mode == "unlock":
+        elif not mode.startswith("unlock") or mode in ("unlock", "unlock-edit"):
             until(b"Password (hidden)")
             if mode == "signal":
                 os.kill(child, signal.SIGTERM)
@@ -118,7 +143,7 @@ def run(binary, mode, expected):
             elif mode != "timeout":
                 os.write(master, sample + b"\n")
                 until(b"Confirm password")
-                os.write(master, (sample if mode in ("match", "unlock") else b"different") + b"\n")
+                os.write(master, (sample if mode in ("match", "unlock", "unlock-edit") else b"different") + b"\n")
         while True:
             pid, status = os.waitpid(child, os.WNOHANG)
             if pid:
@@ -134,9 +159,9 @@ def run(binary, mode, expected):
                 break
             transcript.extend(chunk)
         assert b"fixture-" not in transcript and b"different" not in transcript and b"\x1b" not in transcript
-        if mode.startswith("unlock") and mode != "unlock":
+        if mode.startswith("unlock") and mode not in ("unlock", "unlock-edit"):
             assert b"unit fixture" not in transcript, mode
-        if mode in ("unlock-open", "unlock-unavailable", "unlock-restricted", "unlock-decline", "unlock-gui", "unlock-gui-cancel"):
+        if mode in ("unlock-open", "unlock-unavailable", "unlock-restricted", "unlock-decline", "unlock-paste", "unlock-gui", "unlock-gui-cancel"):
             assert b"Keychain password" not in transcript, mode
     finally:
         os.close(slave)
@@ -158,6 +183,7 @@ with tempfile.TemporaryDirectory() as work:
     for mode, code in [("match", 0), ("mismatch", 3), ("control", 2), ("signal", 2),
                        ("timeout", 4), ("empty", 2), ("oversize", 6), ("trust", 0),
                        ("unlock", 0), ("unlock-decline", 7), ("unlock-control", 7),
+                       ("unlock-edit", 0), ("unlock-interaction", 22), ("unlock-paste", 7),
                        ("unlock-wrong", 8), ("unlock-still-locked", 9), ("unlock-timeout", 19),
                        ("unlock-open", 0), ("unlock-unavailable", 9), ("unlock-restricted", 9),
                        ("unlock-gui", 0), ("unlock-gui-cancel", 7)]:

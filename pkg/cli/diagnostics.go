@@ -74,8 +74,14 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
     if strings.Contains(text,"[KEYCHAIN_UNLOCK_TIMEOUT]"){
         return set("Login Keychain unlock timed out.","Credential storage","Retry and complete the Keychain prompt within 60 seconds.")
     }
+    if strings.Contains(text,"[KEYCHAIN_INTERACTION_REQUIRED]"){
+        return set("macOS requires interaction to unlock the login Keychain.","Credential storage","Unlock the login Keychain in the Mac account running Janus, then retry the original command.")
+    }
+    if strings.Contains(text,"[KEYCHAIN_AUTH_DENIED]"){
+        return set("macOS denied login Keychain authentication.","Credential storage","Verify the login Keychain password for the Mac account running Janus. Enter it only at the Keychain prompt.")
+    }
     if strings.Contains(text,"[KEYCHAIN_UNLOCK_FAILED]"){
-        return set("Could not unlock the macOS login Keychain.","Credential storage","Check the login Keychain password for the Mac account running Janus. Enter it only at the Keychain prompt.")
+        return set("Could not unlock the macOS login Keychain.","Credential storage","Check the macOS status if provided. Unlock the login Keychain on the Mac before retrying.")
     }
     if errors.Is(err,errApprovalAddress)||errors.Is(err,errApprovalService){
         return set("Approval policy unchanged.","Remote approval notification address",

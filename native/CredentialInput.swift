@@ -11,11 +11,9 @@ enum CredentialInputError: Error {
     case unavailable, cancelled, mismatch, timeout, invalid
 }
 
-enum LoginKeychainError: String, Error {
-    case locked = "keychain_locked"
-    case cancelled = "keychain_unlock_cancelled"
-    case failed = "keychain_unlock_failed"
-    case timeout = "keychain_unlock_timeout"
+enum LoginKeychainError: Error {
+    case locked, cancelled, invalid, timeout
+    case failed(OSStatus)
 }
 
 // A nil password requests the system dialog. Never fall back to it from a terminal.
@@ -35,18 +33,18 @@ func ensureLoginKeychainUnlocked(input: String, terminal: CredentialTerminal,
         } catch CredentialInputError.cancelled { throw LoginKeychainError.cancelled }
         catch CredentialInputError.timeout { throw LoginKeychainError.timeout }
         catch CredentialInputError.unavailable { throw LoginKeychainError.locked }
-        catch { throw LoginKeychainError.failed }
+        catch { throw LoginKeychainError.invalid }
     default: throw LoginKeychainError.locked
     }
     guard getppid() == terminal.parent, interrupted == 0, result != errSecUserCanceled else { throw LoginKeychainError.cancelled }
-    if result == errSecInteractionNotAllowed { throw LoginKeychainError.locked }
-    guard result == errSecSuccess else { throw LoginKeychainError.failed }
+    guard result == errSecSuccess else { throw LoginKeychainError.failed(result) }
     guard try isUnlocked() else { throw LoginKeychainError.locked }
 }
 
 struct CredentialTerminal {
     let parent: pid_t
     var timeout: TimeInterval = 180
+    private static let confirmationKeys = "YyNn".utf8
 
     private func display(_ text: String, _ fd: Int32) throws {
         let safe = text.unicodeScalars.filter {
@@ -66,7 +64,7 @@ struct CredentialTerminal {
         try withLine(prompt, deadline: deadline) { Data($0) }
     }
 
-    private func withLine<T>(_ prompt: String, deadline: TimeInterval, allowEmpty: Bool = false,
+    private func withLine<T>(_ prompt: String, deadline: TimeInterval, confirmation: Bool = false,
                              consume: (UnsafeRawBufferPointer) -> T) throws -> T {
         let fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { throw CredentialInputError.unavailable }
@@ -99,17 +97,26 @@ struct CredentialTerminal {
             guard n == 1 else { break }
             switch byte {
             case 10, 13:
-                guard (allowEmpty || used > 0), getppid() == parent, interrupted == 0 else { throw CredentialInputError.cancelled }
+                guard (confirmation || used > 0), getppid() == parent, interrupted == 0 else { throw CredentialInputError.cancelled }
                 return bytes.withUnsafeBytes { consume(UnsafeRawBufferPointer(rebasing: $0.prefix(used))) }
             case 3, 4, 26: throw CredentialInputError.cancelled
-            case 8, 127:
+            case 8, 21, 127:
                 if used > 0 {
-                    used -= 1
-                    while used > 0 && bytes[used] & 0xc0 == 0x80 { used -= 1 }
+                    if byte == 21 { used = 0 }
+                    else {
+                        used -= 1
+                        while used > 0 && bytes[used] & 0xc0 == 0x80 { used -= 1 }
+                    }
+                    if confirmation && used == 0 && Self.confirmationKeys.contains(bytes[0]) {
+                        _ = Darwin.write(fd, "\u{8} \u{8}", 3)
+                    }
                 }
-            case 21: used = 0
             default:
                 guard byte >= 32, used < bytes.count else { throw CredentialInputError.invalid }
+                // Keep kernel echo disabled. Only display the initial Y/N, never an arbitrary paste.
+                if confirmation && used == 0 && Self.confirmationKeys.contains(byte) {
+                    guard Darwin.write(fd, &byte, 1) == 1 else { throw CredentialInputError.unavailable }
+                }
                 bytes[used] = byte
                 used += 1
             }
@@ -120,13 +127,22 @@ struct CredentialTerminal {
     fileprivate func unlockLoginKeychain(_ unlock: (UnsafeRawBufferPointer) -> OSStatus) throws -> OSStatus {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         let question = localized("Unlock the macOS login Keychain to continue? [Y/n] ", "解锁 macOS 登录钥匙串以继续？[Y/n] ")
-        let accepted = try withLine("\nJanus Confidential · " + question, deadline: deadline, allowEmpty: true) { reply in
+        let accepted = try withLine("\nJanus Confidential · " + question, deadline: deadline, confirmation: true) { reply in
             reply.isEmpty || ["y", "Y", "yes", "YES", "Yes"].contains { reply.elementsEqual($0.utf8) }
         }
         guard accepted else { throw CredentialInputError.cancelled }
         let prompt = localized("macOS login Keychain password (hidden): ", "macOS 登录钥匙串密码（不回显）：")
-        // Pass the temporary buffer directly to Security before withLine wipes it.
-        return try withLine(prompt, deadline: deadline, consume: unlock)
+        return try withLine(prompt, deadline: deadline) { password in
+            // A locked login Keychain may require an indirect unlock key. Blocking
+            // interaction during the explicit password call can deny that lookup.
+            // The one-request helper keeps all other terminal Keychain access noninteractive.
+            guard !password.isEmpty, password.baseAddress != nil else { return errSecParam }
+            let enabled = SecKeychainSetUserInteractionAllowed(true)
+            guard enabled == errSecSuccess else { return enabled }
+            let result = unlock(password)
+            let restored = SecKeychainSetUserInteractionAllowed(false)
+            return restored == errSecSuccess ? result : restored
+        }
     }
 
     func password(_ details: String) throws -> Data {
