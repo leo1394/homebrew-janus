@@ -42,25 +42,38 @@ do {
     if mode.hasPrefix("unlock") {
         var checks = 0
         var attempts = 0
+        var automatic = 0
         let gui = mode.hasPrefix("unlock-gui")
         let input = gui ? "gui" : mode == "unlock-unavailable" ? "unavailable" : "tty"
         try ensureLoginKeychainUnlocked(input: input, terminal: tty, allowUnlock: { mode != "unlock-restricted" }, isUnlocked: {
             if terminalUnlock && interactionAllowed() { exit(21) }
             checks += 1
-            return mode == "unlock-open" || (attempts == 1 && mode != "unlock-still-locked")
-        }, unlock: { bytes in
+            return mode == "unlock-open" || (mode == "unlock-race" && checks == 2) ||
+                (mode == "unlock-cached" && automatic == 1) || (attempts == 1 && mode != "unlock-still-locked")
+        }, unlock: { request in
+            if case .session = request {
+                guard !gui && interactionAllowed() && automatic == 0 && attempts == 0 && checks == 2 else { exit(24) }
+                automatic += 1
+                if mode == "unlock-auto-denied" { return errSecNoSuchKeychain }
+                if mode == "unlock-wrong" { return errSecAuthFailed }
+                if mode == "unlock-auto-cancel" { return errSecUserCanceled }
+                if mode == "unlock-cached" || mode == "unlock-auto-locked" { return errSecSuccess }
+                return mode == "unlock-edit" ? errSecInteractionRequired : errSecInteractionNotAllowed
+            }
             attempts += 1
             guard attempts == 1 else { finish(13) }
             if gui {
-                guard bytes == nil else { finish(14) }
+                guard case .dialog = request else { finish(14) }
                 return mode == "unlock-gui-cancel" ? errSecUserCanceled : errSecSuccess
             }
-            guard interactionAllowed(), let bytes, bytes.elementsEqual("fixture-keychain".utf8) else { exit(15) }
+            guard automatic == 1 && interactionAllowed(), case .password(let bytes) = request, bytes.elementsEqual("fixture-keychain".utf8) else { exit(15) }
             if mode == "unlock-interaction" { return errSecInteractionNotAllowed }
             return mode == "unlock-wrong" ? errSecAuthFailed : errSecSuccess
         })
-        if mode == "unlock-open" { finish(checks == 1 && attempts == 0 ? 0 : 16) }
-        guard checks == 2 && attempts == 1 else { finish(17) }
+        if mode == "unlock-open" { finish(checks == 1 && attempts == 0 && automatic == 0 ? 0 : 16) }
+        if mode == "unlock-race" { finish(checks == 2 && attempts == 0 && automatic == 0 ? 0 : 16) }
+        if mode == "unlock-cached" { finish(checks == 3 && attempts == 0 && automatic == 1 ? 0 : 16) }
+        guard checks == (gui ? 2 : 4) && attempts == 1 else { finish(17) }
         if gui { finish(0) }
         guard mode == "unlock" || mode == "unlock-edit" else { finish(18) }
     }
@@ -108,8 +121,10 @@ def run(binary, mode, expected):
         assert not termios.tcgetattr(slave)[3] & termios.ECHO, mode
 
     try:
-        if mode in ("unlock", "unlock-decline", "unlock-control", "unlock-wrong", "unlock-still-locked", "unlock-timeout",
-                    "unlock-edit", "unlock-interaction", "unlock-paste"):
+        no_password = ("unlock-decline", "unlock-paste", "unlock-cached", "unlock-race", "unlock-auto-denied",
+                       "unlock-auto-locked", "unlock-auto-cancel")
+        no_prompt = ("unlock-open", "unlock-unavailable", "unlock-restricted", "unlock-gui", "unlock-gui-cancel")
+        if mode.startswith("unlock") and mode not in no_prompt:
             until(b"[Y/n]")
             if mode == "unlock":
                 os.write(master, b"\n")
@@ -123,7 +138,7 @@ def run(binary, mode, expected):
                 os.write(master, reply)
                 until((b"\x08" if mode == "unlock-edit" else b"[Y/n] ") + reply)
                 os.write(master, b"\n")
-            if mode not in ("unlock-decline", "unlock-paste"):
+            if mode not in no_password:
                 until(b"Keychain password (hidden)")
                 if mode != "unlock-timeout":
                     os.write(master, b"fixture-keychain" + (b"\x03" if mode == "unlock-control" else b"\n"))
@@ -161,8 +176,10 @@ def run(binary, mode, expected):
         assert b"fixture-" not in transcript and b"different" not in transcript and b"\x1b" not in transcript
         if mode.startswith("unlock") and mode not in ("unlock", "unlock-edit"):
             assert b"unit fixture" not in transcript, mode
-        if mode in ("unlock-open", "unlock-unavailable", "unlock-restricted", "unlock-decline", "unlock-paste", "unlock-gui", "unlock-gui-cancel"):
+        if mode in no_prompt + no_password:
             assert b"Keychain password" not in transcript, mode
+        if mode in no_prompt:
+            assert b"[Y/n]" not in transcript, mode
     finally:
         os.close(slave)
         os.close(master)
@@ -184,6 +201,8 @@ with tempfile.TemporaryDirectory() as work:
                        ("timeout", 4), ("empty", 2), ("oversize", 6), ("trust", 0),
                        ("unlock", 0), ("unlock-decline", 7), ("unlock-control", 7),
                        ("unlock-edit", 0), ("unlock-interaction", 22), ("unlock-paste", 7),
+                       ("unlock-cached", 0), ("unlock-race", 0), ("unlock-auto-locked", 9),
+                       ("unlock-auto-denied", 23), ("unlock-auto-cancel", 7),
                        ("unlock-wrong", 8), ("unlock-still-locked", 9), ("unlock-timeout", 19),
                        ("unlock-open", 0), ("unlock-unavailable", 9), ("unlock-restricted", 9),
                        ("unlock-gui", 0), ("unlock-gui-cancel", 7)]:

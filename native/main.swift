@@ -35,9 +35,12 @@ func credentialKeychain(input: String, parent: pid_t, allowUnlock: @autoclosure 
             var status = SecKeychainStatus()
             try checked(SecKeychainGetStatus(keychain, &status))
             return status & kSecUnlockStateStatus != 0
-        }, unlock: { password in
-            if let password { return SecKeychainUnlock(keychain, UInt32(password.count), password.baseAddress, true) }
-            return SecKeychainUnlock(keychain, 0, nil, false)
+        }, unlock: { request in
+            switch request {
+            case .dialog: return SecKeychainUnlock(keychain, 0, nil, false)
+            case .session: return SecKeychainUnlock(keychain, 0, nil, true)
+            case .password(let bytes): return SecKeychainUnlock(keychain, UInt32(bytes.count), bytes.baseAddress, true)
+            }
         })
     } catch let error as LoginKeychainError {
         func report(_ code: String, _ message: String, status: OSStatus? = nil) -> Never {
@@ -68,13 +71,16 @@ func credentialKeychain(input: String, parent: pid_t, allowUnlock: @autoclosure 
 }
 
 func credentialInputFailure(_ error: CredentialInputError) -> Never {
-    if CommandLine.arguments.last == "--database-credential" { fputs("JANUS_CREDENTIAL_ERROR terminal_input\n", stderr) }
+    func report(_ code: String, _ message: String) -> Never {
+        if CommandLine.arguments.last == "--database-credential" { fputs("JANUS_CREDENTIAL_ERROR \(code)\n", stderr) }
+        fail("\(message) [\(code.uppercased())]")
+    }
     switch error {
-    case .mismatch: fail("passwords did not match; nothing saved")
-    case .timeout: fail("terminal input timed out; nothing saved")
-    case .unavailable: fail("credential entry requires a private foreground terminal or --input gui on a desktop")
-    case .invalid: fail("invalid or oversized terminal input")
-    case .cancelled: fail("terminal input cancelled")
+    case .mismatch: report("password_mismatch", "passwords did not match; nothing saved")
+    case .timeout: report("input_timeout", "terminal input timed out; nothing saved")
+    case .unavailable: report("input_unavailable", "credential entry requires a private foreground terminal or --input gui on a desktop")
+    case .invalid: report("invalid_input", "invalid or oversized terminal input")
+    case .cancelled: report("input_cancelled", "terminal input cancelled")
     }
 }
 func item(_ keychain: SecKeychain, _ service: String, _ user: String) throws -> SecKeychainItem? {

@@ -16,24 +16,51 @@ enum LoginKeychainError: Error {
     case failed(OSStatus)
 }
 
-// A nil password requests the system dialog. Never fall back to it from a terminal.
+// Only the GUI requests the system dialog. The explicit terminal path can
+// ask for an existing system authorization before prompting for a password.
+enum LoginKeychainRequest {
+    case dialog, session
+    case password(UnsafeRawBufferPointer)
+}
+
+private func withUnlockInteraction(_ operation: () -> OSStatus) throws -> OSStatus {
+    let enabled = SecKeychainSetUserInteractionAllowed(true)
+    guard enabled == errSecSuccess else { throw LoginKeychainError.failed(enabled) }
+    let result = operation()
+    let restored = SecKeychainSetUserInteractionAllowed(false)
+    guard restored == errSecSuccess else { throw LoginKeychainError.failed(restored) }
+    return result
+}
+
 func ensureLoginKeychainUnlocked(input: String, terminal: CredentialTerminal,
                                  allowUnlock: () -> Bool,
                                  isUnlocked: () throws -> Bool,
-                                 unlock: (UnsafeRawBufferPointer?) -> OSStatus) throws {
+                                 unlock: (LoginKeychainRequest) -> OSStatus) throws {
     if try isUnlocked() { return }
     guard allowUnlock() else { throw LoginKeychainError.locked }
     guard getppid() == terminal.parent else { throw LoginKeychainError.cancelled }
     let result: OSStatus
     switch input {
-    case "gui": result = unlock(nil)
+    case "gui": result = unlock(.dialog)
     case "tty":
         do {
-            result = try terminal.unlockLoginKeychain { unlock($0) }
+            let deadline = ProcessInfo.processInfo.systemUptime + terminal.timeout
+            try terminal.confirmLoginKeychain(deadline: deadline)
+            guard getppid() == terminal.parent, interrupted == 0 else { throw LoginKeychainError.cancelled }
+            if try isUnlocked() { return }
+            let automatic = try withUnlockInteraction { unlock(.session) }
+            switch automatic {
+            // macOS can report errSecAuthFailed for the no-password request.
+            // A denial after entering a password is final.
+            case errSecInteractionNotAllowed, errSecInteractionRequired, errSecAuthFailed:
+                if try isUnlocked() { return }
+                result = try terminal.unlockLoginKeychain(deadline: deadline) { unlock(.password($0)) }
+            default: result = automatic
+            }
         } catch CredentialInputError.cancelled { throw LoginKeychainError.cancelled }
         catch CredentialInputError.timeout { throw LoginKeychainError.timeout }
         catch CredentialInputError.unavailable { throw LoginKeychainError.locked }
-        catch { throw LoginKeychainError.invalid }
+        catch CredentialInputError.invalid { throw LoginKeychainError.invalid }
     default: throw LoginKeychainError.locked
     }
     guard getppid() == terminal.parent, interrupted == 0, result != errSecUserCanceled else { throw LoginKeychainError.cancelled }
@@ -65,7 +92,7 @@ struct CredentialTerminal {
     }
 
     private func withLine<T>(_ prompt: String, deadline: TimeInterval, confirmation: Bool = false,
-                             consume: (UnsafeRawBufferPointer) -> T) throws -> T {
+                             consume: (UnsafeRawBufferPointer) throws -> T) throws -> T {
         let fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { throw CredentialInputError.unavailable }
         defer { close(fd) }
@@ -98,7 +125,7 @@ struct CredentialTerminal {
             switch byte {
             case 10, 13:
                 guard (confirmation || used > 0), getppid() == parent, interrupted == 0 else { throw CredentialInputError.cancelled }
-                return bytes.withUnsafeBytes { consume(UnsafeRawBufferPointer(rebasing: $0.prefix(used))) }
+                return try bytes.withUnsafeBytes { try consume(UnsafeRawBufferPointer(rebasing: $0.prefix(used))) }
             case 3, 4, 26: throw CredentialInputError.cancelled
             case 8, 21, 127:
                 if used > 0 {
@@ -124,24 +151,21 @@ struct CredentialTerminal {
         throw CredentialInputError.cancelled
     }
 
-    fileprivate func unlockLoginKeychain(_ unlock: (UnsafeRawBufferPointer) -> OSStatus) throws -> OSStatus {
-        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+    fileprivate func confirmLoginKeychain(deadline: TimeInterval) throws {
         let question = localized("Unlock the macOS login Keychain to continue? [Y/n] ", "解锁 macOS 登录钥匙串以继续？[Y/n] ")
         let accepted = try withLine("\nJanus Confidential · " + question, deadline: deadline, confirmation: true) { reply in
             reply.isEmpty || ["y", "Y", "yes", "YES", "Yes"].contains { reply.elementsEqual($0.utf8) }
         }
         guard accepted else { throw CredentialInputError.cancelled }
+    }
+
+    fileprivate func unlockLoginKeychain(deadline: TimeInterval, _ unlock: (UnsafeRawBufferPointer) -> OSStatus) throws -> OSStatus {
+        guard getppid() == parent, interrupted == 0 else { throw CredentialInputError.cancelled }
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw CredentialInputError.timeout }
         let prompt = localized("macOS login Keychain password (hidden): ", "macOS 登录钥匙串密码（不回显）：")
         return try withLine(prompt, deadline: deadline) { password in
-            // A locked login Keychain may require an indirect unlock key. Blocking
-            // interaction during the explicit password call can deny that lookup.
-            // The one-request helper keeps all other terminal Keychain access noninteractive.
             guard !password.isEmpty, password.baseAddress != nil else { return errSecParam }
-            let enabled = SecKeychainSetUserInteractionAllowed(true)
-            guard enabled == errSecSuccess else { return enabled }
-            let result = unlock(password)
-            let restored = SecKeychainSetUserInteractionAllowed(false)
-            return restored == errSecSuccess ? result : restored
+            return try withUnlockInteraction { unlock(password) }
         }
     }
 

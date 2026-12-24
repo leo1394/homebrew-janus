@@ -17,6 +17,11 @@ import (
 func TestActionableFailureCategories(t *testing.T){
     cases:=[]struct{path,message,stage,action string}{
         {"janus spawn","terminal entry cancelled [TERMINAL_INPUT]","Credential input","--input tty"},
+        {"janus spawn","mismatch [PASSWORD_MISMATCH]","Credential input","same device or account password"},
+        {"janus spawn","expired [INPUT_TIMEOUT]","Credential input","180 seconds"},
+        {"janus spawn","cancelled [INPUT_CANCELLED]","Credential input","Retry when ready"},
+        {"janus spawn","invalid [INVALID_INPUT]","Credential input","control characters"},
+        {"janus spawn","missing [INPUT_UNAVAILABLE]","Credential input","--input tty"},
         {"janus rotate","locked [KEYCHAIN_LOCKED]","Credential storage","Unlock the login Keychain"},
         {"janus spawn","cancelled [KEYCHAIN_UNLOCK_CANCELLED]","Credential storage","Retry when ready"},
         {"janus spawn","timeout [KEYCHAIN_UNLOCK_TIMEOUT]","Credential storage","60 seconds"},

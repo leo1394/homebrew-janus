@@ -85,7 +85,9 @@ janus credential --add iam --iam-host iam.example.com --environment test --usern
 
 首次 SSH 连接请独立核对 SHA-256 指纹，输入 `yes` 确认。新密码在 180 秒内输入两次，全程不回显。按 Ctrl-C 取消。数据库出现证书或明文警告时，核实后可输入 `once` 或 `remember`，直接回车取消。请勿在录屏、共享、自动化或 Agent 终端中录入密码。Janus 不接受通过参数、环境变量或标准输入管道传入的新密码。
 
-若 macOS 登录钥匙串已锁定，Janus 会在交互式登记、更新密码或连接 SSH、MySQL、PostgreSQL 时提示解锁。桌面使用系统解锁窗口。终端中请在 60 秒内确认并输入一次 **Runner 账户的登录钥匙串密码**（不回显）。解锁后原命令会继续，出现设备密码提示时再输入目标密码。取消、超时或解锁失败会停止本次操作。Janus 不保存钥匙串密码，解锁状态由 macOS 管理。
+若 macOS 登录钥匙串已锁定，Janus 会在交互式登记、更新密码或连接 SSH、MySQL、PostgreSQL 时提示解锁。桌面使用系统解锁窗口。在终端确认后，Janus 先请求 macOS 使用已有授权解锁。成功后直接继续原命令。只有系统仍需要密码时，才会提示输入一次 **Runner 账户的登录钥匙串密码**（不回显）。确认和解锁共用 60 秒。出现设备密码提示时再输入目标密码。取消、超时或解锁失败会停止本次操作。Janus 不保存钥匙串密码，解锁状态由 macOS 管理。
+
+设备密码输入失败时，`PASSWORD_MISMATCH` 表示两次输入不一致，`INPUT_TIMEOUT` 表示超时，`INPUT_CANCELLED` 表示已取消，`INVALID_INPUT` 表示输入包含不支持的字符或长度超限。
 
 终端中的 `[Y/n]` 会显示选择，回车默认确认。若 0.6.2 在远程 Mac 上返回 `KEYCHAIN_UNLOCK_FAILED`，可在同一私有交互终端运行 `security unlock-keychain "$HOME/Library/Keychains/login.keychain-db"`，只在系统提示时输入密码。解锁成功后重试原命令。
 

@@ -62,7 +62,19 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
     help:=path+" --help"
     d:=failureDiagnostic{title:"Command failed: "+path+".",details:[]string{text}}
     set:=func(title,stage string,actions ...string)failureDiagnostic{d.title=title;d.stage=stage;d.actions=actions;return d}
-    if errors.Is(err,credentialinput.ErrUnavailable)||strings.Contains(text,"[TERMINAL_INPUT]"){
+    if strings.Contains(text,"[PASSWORD_MISMATCH]"){
+        return set("The two passwords did not match.","Credential input","Retry and enter the same device or account password at both prompts.")
+    }
+    if strings.Contains(text,"[INPUT_TIMEOUT]"){
+        return set("Terminal input timed out.","Credential input","Retry when ready and complete both password prompts within 180 seconds.")
+    }
+    if strings.Contains(text,"[INPUT_CANCELLED]"){
+        return set("Terminal input cancelled.","Credential input","Retry when ready to enter the password.")
+    }
+    if strings.Contains(text,"[INVALID_INPUT]"){
+        return set("Invalid terminal input.","Credential input","Avoid control characters and enter at most 16384 bytes.")
+    }
+    if errors.Is(err,credentialinput.ErrUnavailable)||strings.Contains(text,"[INPUT_UNAVAILABLE]")||strings.Contains(text,"[TERMINAL_INPUT]"){
         return set("Password entry did not complete.","Credential input","Use a private foreground terminal with --input tty, or choose --input gui on a desktop.","Enter the password twice at the prompts. Keep it out of commands and chat.")
     }
     if strings.Contains(text,"[KEYCHAIN_LOCKED]"){
