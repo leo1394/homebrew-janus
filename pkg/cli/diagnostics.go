@@ -66,7 +66,16 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
         return set("Password entry did not complete.","Credential input","Use a private foreground terminal with --input tty, or choose --input gui on a desktop.","Enter the password twice at the prompts. Keep it out of commands and chat.")
     }
     if strings.Contains(text,"[KEYCHAIN_LOCKED]"){
-        return set("The login Keychain is locked.","Credential storage","Unlock the login Keychain for the account running Janus on the Mac, then retry.")
+        return set("The login Keychain is locked.","Credential storage","Unlock the login Keychain on the Mac, or retry enrollment in a private interactive terminal with --input tty.")
+    }
+    if strings.Contains(text,"[KEYCHAIN_UNLOCK_CANCELLED]"){
+        return set("Login Keychain unlock cancelled.","Credential storage","Retry when ready to unlock the macOS login Keychain.")
+    }
+    if strings.Contains(text,"[KEYCHAIN_UNLOCK_TIMEOUT]"){
+        return set("Login Keychain unlock timed out.","Credential storage","Retry and complete the Keychain prompt within 60 seconds.")
+    }
+    if strings.Contains(text,"[KEYCHAIN_UNLOCK_FAILED]"){
+        return set("Could not unlock the macOS login Keychain.","Credential storage","Check the login Keychain password for the Mac account running Janus. Enter it only at the Keychain prompt.")
     }
     if errors.Is(err,errApprovalAddress)||errors.Is(err,errApprovalService){
         return set("Approval policy unchanged.","Remote approval notification address",
@@ -76,13 +85,25 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
             "sudo janus approval transport set relay --relay-origin https://relay.example",
             "After an address change, pair the phone again before enabling remote approval.")
     }
+    if path=="janus upgrade"{
+        switch{
+        case strings.Contains(lower,"offline verification failed"),strings.Contains(lower,"invalid release signature"),strings.Contains(lower,"offline component"),strings.Contains(lower,"predates signed offline packages"):
+            return set("Janus could not verify the update.","Signed release verification","Use a signed package for the same platform, installation method and installed plugins. Do not bypass verification.","janus upgrade --diagnose")
+        case strings.Contains(lower,"administrator authorization or offline installation failed"):
+            return set("The privileged update did not complete.","Ubuntu installation","Check the preceding system diagnostic and installed versions. Verified downloads remain cached.","janus version","janus plugin list")
+        case strings.Contains(lower,"restored homebrew janus"),strings.Contains(lower,"offline plugin activation failed"),strings.Contains(lower,"homebrew recovery requires inspection"):
+            return set("Upgrade activation failed.","Installation and recovery","Check the recovery details before retrying.","janus version","janus plugin list")
+        case strings.Contains(lower,"release check failed"),strings.Contains(lower,"release signature download"):
+            return set("Could not fetch release metadata.","GitHub release download","Check network and proxy settings in the account running Janus.","janus upgrade --diagnose")
+        }
+    }
     if path=="janus upgrade"&&strings.HasPrefix(text,"Homebrew did not finish, but Janus Core v"){
         return set("Homebrew stopped after installing Janus Core.","Homebrew upgrade","Check that your shell selects the verified Core. Run its upgrade command to finish any pending plugins.","janus version","janus plugin list","janus upgrade")
     }
     if path=="janus upgrade"&&strings.Contains(lower,"plugin upgrade incomplete"){
         return set("Core is current. Some plugins still need an update.","Plugin activation","Resolve the reported error and rerun the same upgrade command.","janus plugin list")
     }
-    if path=="janus upgrade"&&(strings.HasPrefix(lower,"prepare remote-approval:")||strings.HasPrefix(lower,"prepare mobile-devices:")){
+    if path=="janus upgrade"&&(strings.Contains(lower,"prepare remote-approval:")||strings.Contains(lower,"prepare mobile-devices:")){
         return set("Upgrade stopped before installation.","Plugin preparation","Check the reported error and finish any active approval sessions. Retry the same upgrade command.")
     }
     if strings.Contains(text,"MOBILE_PLUGIN_DOWNLOAD:"){
@@ -188,7 +209,7 @@ func diagnoseFailure(path string,err error)failureDiagnostic{
     case strings.Contains(lower,"release check failed"):
         return set("The release check failed.","Release metadata retrieval","Check network access and the reported HTTP status. A missing published release is also possible; do not treat this as an installed-version failure.")
     case path=="janus upgrade"&&(strings.Contains(lower,"release archive download")||strings.Contains(lower,"release checksum download")):
-        return set("Could not download or verify the Janus release.","GitHub release download","Check the reported transfer or checksum error. A retry can resume a partial archive.","janus upgrade")
+        return set("Could not download or verify the Janus release.","GitHub release download","Check your network and proxy settings. Retrying resumes a partial archive when supported.","janus upgrade --diagnose","janus upgrade")
     case path=="janus upgrade"&&strings.HasPrefix(lower,"prepare homebrew bottle"):
         return set("Could not prepare the Janus Homebrew bottle.","Homebrew bottle verification","Check the release bottle and its checksum for the requested version. The existing installation was left unchanged.","janus version")
     case strings.HasPrefix(path,"janus upgrade")&&(strings.Contains(lower,"ownership")||strings.Contains(lower,"development build requires")):

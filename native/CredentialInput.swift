@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Security
 
 // The signed helper handles only one request per process. The SSH and
 // database protocols own stdin/stdout. Neither may become a password source.
@@ -8,6 +9,39 @@ private func interruptInput(_ signal: Int32) { interrupted = 1 }
 
 enum CredentialInputError: Error {
     case unavailable, cancelled, mismatch, timeout, invalid
+}
+
+enum LoginKeychainError: String, Error {
+    case locked = "keychain_locked"
+    case cancelled = "keychain_unlock_cancelled"
+    case failed = "keychain_unlock_failed"
+    case timeout = "keychain_unlock_timeout"
+}
+
+// A nil password requests the system dialog. Never fall back to it from a terminal.
+func ensureLoginKeychainUnlocked(input: String, terminal: CredentialTerminal,
+                                 allowUnlock: () -> Bool,
+                                 isUnlocked: () throws -> Bool,
+                                 unlock: (UnsafeRawBufferPointer?) -> OSStatus) throws {
+    if try isUnlocked() { return }
+    guard allowUnlock() else { throw LoginKeychainError.locked }
+    guard getppid() == terminal.parent else { throw LoginKeychainError.cancelled }
+    let result: OSStatus
+    switch input {
+    case "gui": result = unlock(nil)
+    case "tty":
+        do {
+            result = try terminal.unlockLoginKeychain { unlock($0) }
+        } catch CredentialInputError.cancelled { throw LoginKeychainError.cancelled }
+        catch CredentialInputError.timeout { throw LoginKeychainError.timeout }
+        catch CredentialInputError.unavailable { throw LoginKeychainError.locked }
+        catch { throw LoginKeychainError.failed }
+    default: throw LoginKeychainError.locked
+    }
+    guard getppid() == terminal.parent, interrupted == 0, result != errSecUserCanceled else { throw LoginKeychainError.cancelled }
+    if result == errSecInteractionNotAllowed { throw LoginKeychainError.locked }
+    guard result == errSecSuccess else { throw LoginKeychainError.failed }
+    guard try isUnlocked() else { throw LoginKeychainError.locked }
 }
 
 struct CredentialTerminal {
@@ -29,6 +63,11 @@ struct CredentialTerminal {
     }
 
     private func readLine(_ prompt: String, deadline: TimeInterval) throws -> Data {
+        try withLine(prompt, deadline: deadline) { Data($0) }
+    }
+
+    private func withLine<T>(_ prompt: String, deadline: TimeInterval, allowEmpty: Bool = false,
+                             consume: (UnsafeRawBufferPointer) -> T) throws -> T {
         let fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { throw CredentialInputError.unavailable }
         defer { close(fd) }
@@ -60,8 +99,8 @@ struct CredentialTerminal {
             guard n == 1 else { break }
             switch byte {
             case 10, 13:
-                guard used > 0 else { throw CredentialInputError.cancelled }
-                return Data(bytes.prefix(used))
+                guard (allowEmpty || used > 0), getppid() == parent, interrupted == 0 else { throw CredentialInputError.cancelled }
+                return bytes.withUnsafeBytes { consume(UnsafeRawBufferPointer(rebasing: $0.prefix(used))) }
             case 3, 4, 26: throw CredentialInputError.cancelled
             case 8, 127:
                 if used > 0 {
@@ -76,6 +115,18 @@ struct CredentialTerminal {
             }
         }
         throw CredentialInputError.cancelled
+    }
+
+    fileprivate func unlockLoginKeychain(_ unlock: (UnsafeRawBufferPointer) -> OSStatus) throws -> OSStatus {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        let question = localized("Unlock the macOS login Keychain to continue? [Y/n] ", "解锁 macOS 登录钥匙串以继续？[Y/n] ")
+        let accepted = try withLine("\nJanus Confidential · " + question, deadline: deadline, allowEmpty: true) { reply in
+            reply.isEmpty || ["y", "Y", "yes", "YES", "Yes"].contains { reply.elementsEqual($0.utf8) }
+        }
+        guard accepted else { throw CredentialInputError.cancelled }
+        let prompt = localized("macOS login Keychain password (hidden): ", "macOS 登录钥匙串密码（不回显）：")
+        // Pass the temporary buffer directly to Security before withLine wipes it.
+        return try withLine(prompt, deadline: deadline, consume: unlock)
     }
 
     func password(_ details: String) throws -> Data {

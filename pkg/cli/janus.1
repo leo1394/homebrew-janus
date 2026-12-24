@@ -85,7 +85,9 @@ Auto uses a local desktop dialog or the foreground terminal in SSH and headless 
 TTY requires a private interactive terminal. Enter the new password twice within 180 seconds with echo off.
 Verify host keys and certificate fingerprints independently. Cancel with Ctrl-C.
 Passwords cannot be supplied by flags, environment variables or stdin pipes.
-The login Keychain must be unlocked. Existing approval requirements remain in effect.
+If the macOS login Keychain is locked, interactive enrollment, rotation and direct SSH or database connections prompt to unlock it.
+Use the system dialog or confirm and enter the login Keychain password once within 60 seconds in TTY mode.
+The command resumes after unlocking. Existing approval requirements remain in effect.
 Website passwords and MFA codes still require the native UI.
 .TP
 .B spawn [--input auto|gui|tty] USER@HOST [-p PORT]

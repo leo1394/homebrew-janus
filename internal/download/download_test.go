@@ -11,6 +11,7 @@ import (
     "path/filepath"
     "strings"
     "testing"
+    "time"
 
     "github.com/leo1394/homebrew-janus/internal/metadata"
 )
@@ -70,7 +71,7 @@ func TestRetryAndResume(t *testing.T){
             if strings.Contains(progress.String(),"private-token"){t.Fatal("progress leaked redirect")}
             reason:=map[string]string{"lost":"connection closed early","forbidden":"HTTP 403","redirect":"untrusted release redirect","oversize":"size limit","certificate":"certificate verification","wrong digest":"SHA-256 mismatch"}[kind]
             if reason!=""{
-                attempts:=1;if kind=="lost"{attempts=3}
+                attempts:=1;if kind=="lost"{attempts=5}
                 if err==nil||!strings.Contains(err.Error(),reason)||strings.Contains(err.Error(),"private-token")||count!=attempts{t.Fatal(err,count)}
                 if _,e:=os.Stat(filepath.Join(root,"Janus","downloads",a.Slot,"archive.tar.gz"));!os.IsNotExist(e){t.Fatal("published invalid cache")}
                 return
@@ -167,4 +168,20 @@ func TestPublishedFerrieDownload(t *testing.T){
     t.Setenv("HOME",t.TempDir())
     path,err:=Ferrie(t.Context());if err!=nil{t.Fatal(err)}
     st,err:=os.Stat(path);if err!=nil||st.Mode().Perm()!=0700{t.Fatal(err)}
+}
+
+func TestBoundedBackoffAndSanitizedDiagnostics(t *testing.T){
+    for i:=1;i<maxAttempts;i++{
+        low:=time.Second<<(i-1)
+        if wait:=retryDelay(time.Second,i);wait<low||wait>=2*low{t.Fatal("retry outside jitter window",wait)}
+    }
+    for stats,want:=range map[string]string{
+        "janus 0.03 0 0 0":"TCP connection",
+        "janus 0.03 0.4 0 0":"TLS handshake or proxy tunnel",
+        "janus 0.03 0.4 0.6 0":"HTTP response",
+        "janus 0.03 0.4 0.6 0.9":"transfer",
+        "private proxy URL":"connection or transfer",
+    }{
+        if got:=timeoutPhase(stats);got!=want{t.Fatal(got)}
+    }
 }

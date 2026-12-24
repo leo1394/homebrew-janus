@@ -23,7 +23,7 @@ janus approval transport show
 
 Ubuntu 的通道查看、配对与插件变更使用 sudo。macOS 插件变更和配对使用登录用户。两端修改通道均需 sudo。专用 Mac 安装可将命令中的 janus 替换为 `"$HOME/Library/Application Support/JanusApproval/janus"`。
 
-日常升级使用 `janus upgrade`，已完成服务拆分的 Ubuntu 主机使用 `sudo janus upgrade`。这会同时检查 Core 和已安装插件。直接通过包管理器更新 Core 后也可执行同一命令补齐插件。以下命令用于首次安装和单独维护。下载使用与当前 Core 版本一致的官方稳定版的资产名和 SHA-256，检查平台、版本及握手。Mac 同时核对 Developer ID、团队、程序标识和公证。
+日常升级使用 `janus upgrade`。Ubuntu 用普通用户的网络环境完成下载和验签，在安装阶段请求管理员授权。这会同时检查 Core 和已安装插件。直接通过包管理器更新 Core 后也可执行同一命令补齐插件。以下命令用于首次安装和单独维护。下载使用与当前 Core 版本一致的官方稳定版的资产名和 SHA-256，检查平台、版本及握手。Mac 同时核对 Developer ID、团队、程序标识和公证。
 
 ```sh
 janus plugin install remote-approval
@@ -53,7 +53,9 @@ PUBLISH_NOTARY_PROFILE="janus-notary" ./publish.sh --target homebrew-janus --pre
 ./publish.sh --target homebrew-janus --apply --bottle
 ```
 
-`scripts/native-assets.json` 列出 8 个附加发行文件和 4 个待公证的 macOS 插件。共享发布器调用 `make package-native-assets` 打包，在 Apple 接受公证后调用 `make verify-native-assets` 验证移动插件和 Ubuntu 安装包。使用独立 Tap 的版本包含 3 份 macOS Core 归档、2 份移动插件包、4 个审批插件、2 份 Ubuntu 包、2 个 Bottle 和 1 份 `SHA256SUMS`。变更产物时同步更新清单与打包目标，无需复制发布脚本。
+`scripts/native-assets.json` 列出 8 个附加发行文件和 4 个待公证的 macOS 插件。共享发布器调用 `make package-native-assets` 打包，在 Apple 接受公证后调用 `make verify-native-assets` 验证移动插件和 Ubuntu 安装包。使用独立 Tap 的版本包含 3 份 macOS Core 归档、2 份移动插件包、4 个审批插件、2 份 Ubuntu 包、2 个 Bottle、`SHA256SUMS` 和独立签名 `SHA256SUMS.sig`。变更产物时同步更新清单与打包目标，无需复制发布脚本。
+
+启用 `signed_manifest` 后，发布器通过 `scripts/sign-release.swift` 使用与代码签名相同的 Developer ID 身份对产品标识、仓库地址、版本和校验清单签名，再用 `internal/upgrade/publisher.pem` 验签。正式发布前再次验签并回读全部上传资产。更换签名密钥前，须先用旧密钥发布能同时识别新旧公钥的过渡版，确保已安装的客户端可以升级。
 
 首次安装使用 `brew install leo1394/tap/janus`。Janus 发布器仅向源码仓库发布签名包、校验清单和升级兼容包，无需 Tap 写权限。`legacy_upgrade_bottles` 为已安装的 CLI 保留两种本地安装归属。标准文件名使用单连字符，旧 Tap 的兼容包使用双连字符。源码仓库保留兼容配方。
 

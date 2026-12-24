@@ -6,6 +6,7 @@ import (
     "errors"
     "fmt"
     "io"
+    "math/rand/v2"
     "net/url"
     "os"
     "regexp"
@@ -40,15 +41,23 @@ func terminal(w io.Writer)io.Writer{
 
 // Metadata always comes from the server. Only digest-pinned archives are cached.
 func Metadata(ctx context.Context,address string)([]byte,error){
-    ctx,cancel:=context.WithTimeout(ctx,45*time.Second);defer cancel()
+    ctx,cancel:=context.WithTimeout(ctx,2*time.Minute);defer cancel()
     t:=transfer{asset:Asset{URL:address,Limit:1<<20},exchange:runCurl,delay:time.Second}
     if err:=t.run(ctx);err!=nil{return nil,err}
     return t.metadata.Bytes(),nil
 }
 
+const maxAttempts=5
+
+func retryDelay(base time.Duration,attempt int)time.Duration{
+    if base<=0{return 0}
+    window:=base<<(attempt-1)
+    return window+time.Duration(rand.Int64N(int64(window)))
+}
+
 func (t *transfer)run(ctx context.Context)error{
     if !validURL(t.asset.URL,false){return errors.New("untrusted release URL")}
-    for attempt:=1;attempt<=3;attempt++{
+    for attempt:=1;attempt<=maxAttempts;attempt++{
         if ctx.Err()!=nil{return ctx.Err()}
         t.metadata.Reset()
         var offset int64
@@ -65,11 +74,12 @@ func (t *transfer)run(ctx context.Context)error{
         if ctx.Err()!=nil{return ctx.Err()}
         if err==nil{return nil}
         var cause failure
-        if !errors.As(err,&cause)||!cause.retry||attempt==3{
+        if !errors.As(err,&cause)||!cause.retry||attempt==maxAttempts{
             return fmt.Errorf("at %s: %w (attempts: %d)",host,err,attempt)
         }
-        if t.out!=nil{fmt.Fprintf(t.out,"==> %s, retrying (%d/3)\n",cause.reason,attempt+1)}
-        select{case <-ctx.Done():return ctx.Err();case <-time.After(time.Duration(attempt)*t.delay):}
+        wait:=retryDelay(t.delay,attempt)
+        if t.out!=nil{fmt.Fprintf(t.out,"==> %s at %s, retrying in %s (%d/%d)\n",cause.reason,host,wait.Round(100*time.Millisecond),attempt+1,maxAttempts)}
+        select{case <-ctx.Done():return ctx.Err();case <-time.After(wait):}
     }
     return errors.New("download attempts exhausted")
 }
@@ -84,12 +94,14 @@ func (t *transfer)get(ctx context.Context,r request)(string,error){
                 if hop>=4||!validURL(res.location,true){return errors.New("untrusted release redirect")}
                 next=res.location
                 return nil
-            case 200,206:return t.receive(res,r.offset)
+            case 200,206:
+                if r.head{return nil}
+                return t.receive(res,r.offset)
             case 416:
                 if r.offset>0{return t.reset("server rejected download offset")}
             }
             code:=res.status
-            return failure{fmt.Sprintf("HTTP %d",code),code==408||code==500||code==502||code==503||code==504}
+            return failure{fmt.Sprintf("HTTP %d",code),code==408||code==429||code==500||code==502||code==503||code==504}
         })
         if err!=nil||next==""{return u.Hostname(),err}
         r.address=next
@@ -154,4 +166,14 @@ func(p *progress)show(){
         n:=min(int(p.done*20/p.total),20)
         fmt.Fprintf(p.out,"\r    [%-20s] %5.1f%%  %.2f / %.2f MiB",strings.Repeat("#",n),100*float64(p.done)/float64(p.total),float64(p.done)/(1<<20),float64(p.total)/(1<<20))
     }else{fmt.Fprintf(p.out,"\r    %.2f MiB",float64(p.done)/(1<<20))}
+}
+
+// Probe follows the same allowlisted redirect chain without downloading an archive.
+func Probe(ctx context.Context,address string)error{
+    if !validURL(address,false){return errors.New("untrusted release URL")}
+    ctx,cancel:=context.WithTimeout(ctx,45*time.Second);defer cancel()
+    t:=transfer{exchange:runCurl}
+    host,err:=t.get(ctx,request{address:address,limit:128<<20,head:true})
+    if err!=nil{return fmt.Errorf("release archive download at %s: %w",host,err)}
+    return nil
 }

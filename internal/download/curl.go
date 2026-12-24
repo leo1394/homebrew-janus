@@ -3,6 +3,7 @@ package download
 
 import (
     "bufio"
+    "bytes"
     "context"
     "errors"
     "fmt"
@@ -59,7 +60,7 @@ func curlError(err error)error{
 type request struct{
     address string
     offset,limit int64
-    retry bool
+    retry,head bool
 }
 
 func validURL(address string,redirect bool)bool{
@@ -73,8 +74,10 @@ func validURL(address string,redirect bool)bool{
 
 func curlCommand(ctx context.Context,r request)*exec.Cmd{
     args:=[]string{"-q","--silent","--globoff","--proto","=https","--suppress-connect-headers","--dump-header","-",
-        "--connect-timeout","12","--speed-limit","1024","--speed-time","30","--max-time","180",
+        "--connect-timeout","20","--speed-limit","1024","--speed-time","60",
+        "--write-out","%{stderr}janus %{time_namelookup} %{time_connect} %{time_appconnect} %{time_starttransfer}",
         "--max-filesize",strconv.FormatInt(r.limit,10)}
+    if r.head{args=append(args,"--head","--output","/dev/null")}
     if r.retry{args=append(args,"--http1.1")}
     if r.offset>0{args=append(args,"--range",fmt.Sprintf("%d-",r.offset))}
     // Manually approve each hop. Keep signed locations out of argv and disk.
@@ -128,8 +131,23 @@ func readHeaders(stream io.Reader)(response,error){
 
 type exchange func(context.Context,request,func(response)error)error
 
+// Only parse fixed numerical curl telemetry. Never return raw stderr, URLs or proxy details.
+func timeoutPhase(stats string)string{
+    var dns,tcp,tls,first float64
+    if n,err:=fmt.Sscanf(stats,"janus %f %f %f %f",&dns,&tcp,&tls,&first);n!=4||err!=nil{return "connection or transfer"}
+    switch{
+    case first>0:return "transfer"
+    case tls>0:return "HTTP response"
+    case tcp>0:return "TLS handshake or proxy tunnel"
+    case dns>0:return "TCP connection"
+    default:return "DNS lookup or connection"
+    }
+}
+
 func runCurl(ctx context.Context,r request,receive func(response)error)error{
     cmd:=curlCommand(ctx,r)
+    var stats bytes.Buffer
+    cmd.Stderr=&stats
     pipe,err:=cmd.StdoutPipe();if err!=nil{return errors.New("cannot open curl output")}
     if err=cmd.Start();err!=nil{return errors.New("cannot start /usr/bin/curl")}
     res,headerErr:=readHeaders(pipe)
@@ -137,6 +155,9 @@ func runCurl(ctx context.Context,r request,receive func(response)error)error{
     if err!=nil||res.status!=200&&res.status!=206{_ = pipe.Close()}
     exit:=cmd.Wait()
     if ctx.Err()!=nil{return ctx.Err()}
+    if cmd.ProcessState!=nil&&cmd.ProcessState.ExitCode()==28{
+        return failure{timeoutPhase(stats.String())+" timed out",true}
+    }
     if err!=nil{return err}
     if exit!=nil&&(headerErr!=nil||res.status==200||res.status==206){return curlError(exit)}
     return headerErr

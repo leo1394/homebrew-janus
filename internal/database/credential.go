@@ -18,6 +18,9 @@ import (
     "github.com/leo1394/homebrew-janus/pkg/janus"
 )
 
+// Allow the native login Keychain prompt its own time before password entry or approval.
+const keychainUnlockBudget=60*time.Second
+
 func HelperPath()(string,error){
     executable,err:=os.Executable();if err!=nil{return "",err};executable,err=filepath.EvalSymlinks(executable);if err!=nil{return "",err}
     helper:=filepath.Join(filepath.Dir(filepath.Dir(executable)),"libexec","janus-keychain")
@@ -98,6 +101,8 @@ func credentialOperationWithDisplay(ctx context.Context,a store.Account,namespac
     }
     request,err:=json.Marshal(fields);if err!=nil{return nil,err}
     timeout:=190*time.Second
+    direct:=operation=="read"&&(a.Provider=="mysql"||a.Provider=="postgresql")&&scope==""&&access==""
+    if (operation=="enroll"&&a.Provider!="website")||direct{timeout+=keychainUnlockBudget}
     terminalEnrollment:=fields["input"]==credentialinput.TTY&&operation=="enroll"
     if terminalEnrollment{
         if verify==nil{return nil,errors.New("terminal enrollment requires login verification")}
@@ -160,6 +165,9 @@ func credentialOperationError(contextErr,readErr,waitErr error,diagnostic string
         status:="";if len(fields)==3{if n,err:=strconv.ParseInt(fields[2],10,32);err==nil{status="; macOS status "+strconv.FormatInt(n,10)}}
         switch fields[1]{
         case "keychain_locked":return connectionFailure("login Keychain is locked; unlock it on the Mac before retrying [KEYCHAIN_LOCKED]")
+        case "keychain_unlock_cancelled":return connectionFailure("login Keychain unlock cancelled [KEYCHAIN_UNLOCK_CANCELLED]")
+        case "keychain_unlock_timeout":return connectionFailure("login Keychain unlock timed out [KEYCHAIN_UNLOCK_TIMEOUT]")
+        case "keychain_unlock_failed":return connectionFailure("macOS could not unlock the login Keychain [KEYCHAIN_UNLOCK_FAILED]")
         case "terminal_input":return connectionFailure("terminal input cancelled, invalid, timed out or did not match [TERMINAL_INPUT]")
         case "caller_validation":return errors.New("native helper rejected caller identity/signature; rebuild and verify the CLI and helper together [CALLER_VALIDATION_FAILED]"+status)
         case "keychain_open":return errors.New("cannot open the login Keychain; check that it is available and unlocked [KEYCHAIN_OPEN_FAILED]"+status)

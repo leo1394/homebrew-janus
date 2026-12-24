@@ -44,7 +44,13 @@ func ubuntuTarget(path string)(target,error){
     return target{ubuntu:true},nil
 }
 
-func installUbuntu(ctx context.Context,payload,next string)error{
+func installUbuntu(ctx context.Context,payload,next string,finish func()error)error{
+    // Share the initial installer's directory lock even while the service
+    // transport lock is released for the target CLI's plugin transaction.
+    guard,err:=os.OpenFile("/usr/local/libexec",os.O_RDONLY|syscall.O_NOFOLLOW,0)
+    if err!=nil{return err}
+    defer guard.Close()
+    if err=syscall.Flock(int(guard.Fd()),syscall.LOCK_EX|syscall.LOCK_NB);err!=nil{return errors.New("another Janus host installation is active")}
     paths:=[]string{ubuntuCLI}
     _,coreErr:=os.Stat(ubuntuCore)
     if coreErr==nil{paths=append(paths,ubuntuCore)}
@@ -58,12 +64,14 @@ func installUbuntu(ctx context.Context,payload,next string)error{
         f.Close()
         if f.Type!=elf.ET_EXEC||f.Machine!=map[string]elf.Machine{"amd64":elf.EM_X86_64,"arm64":elf.EM_AARCH64}[runtime.GOARCH]{return errors.New("invalid Ubuntu release architecture")}
     }
+    releaseLock:=func(){}
     if _,e:=os.Stat("/var/lib/janus-approval");coreErr==nil||!os.IsNotExist(e){
         account,err:=user.Lookup("janus-approval");if err!=nil{return err}
         uid,err:=strconv.ParseUint(account.Uid,10,32);if err!=nil||uid==0{return errors.New("invalid Ubuntu approval account")}
         lock,err:=api.TransportLock("/var/lib/janus-approval",uint32(uid),true)
         if err!=nil{return err}
-        defer lock.Close()
+        releaseLock=func(){if lock!=nil{lock.Close();lock=nil}}
+        defer releaseLock()
     }
     if _,err:=ubuntuTarget(ubuntuCLI);err!=nil{return err}
     running,err:=os.Stat("/proc/self/exe");if err!=nil{return err}
@@ -80,7 +88,15 @@ func installUbuntu(ctx context.Context,payload,next string)error{
         check,cancel:=context.WithTimeout(ctx,15*time.Second);defer cancel()
         data,err:=exec.CommandContext(check,ubuntuCLI,"version").Output();if err!=nil{return err}
         if err=verifyVersionOutput(string(data),next);err!=nil{return err}
-        return restart(ctx)
+        if err:=restart(ctx);err!=nil{return err}
+        if coreErr==nil{
+            health,done:=context.WithTimeout(ctx,15*time.Second);defer done()
+            if err:=exec.CommandContext(health,"/usr/bin/systemctl","is-active","--quiet","janus-approval.socket").Run();err!=nil{return errors.New("approval socket failed health check")}
+        }
+        // The service plugin acquires its own transport lock. Keep the host
+        // backups until both its handshake and service validation succeed.
+        releaseLock()
+        return finish()
     },func()error{return restart(context.Background())})
 }
 

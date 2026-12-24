@@ -18,7 +18,6 @@ import (
     "time"
 
     api "github.com/leo1394/homebrew-janus/internal/approvalapi"
-    "github.com/leo1394/homebrew-janus/internal/download"
     "github.com/spf13/cobra"
     "github.com/leo1394/homebrew-janus/internal/upgrade"
 )
@@ -155,30 +154,37 @@ func UpgradePlugin()upgrade.Plugin{
         if runtime.GOOS=="linux"{return installedVersion("/usr/local/libexec/janus-approval")}
         h,err:=localTransportHost();if err!=nil{return "",err}
         return installedVersion(h.binary())
-    },Prepare:func(ctx context.Context,data []byte,next string,out io.Writer)error{
-        if runtime.GOOS=="linux"&&os.Geteuid()!=0{return errors.New("run sudo janus upgrade on Ubuntu")}
-        if runtime.GOOS=="darwin"&&os.Geteuid()==0{return errors.New("run janus upgrade without sudo on macOS")}
+    },Preflight:func(ctx context.Context,next string,data []byte,online bool)error{
+        if runtime.GOOS=="linux"{return nil}
+        if os.Geteuid()==0{return errors.New("run janus upgrade as the signed-in Mac user")}
         h,err:=localTransportHost();if err!=nil{return err}
-        // Do not hold the approval lock across downloads. Manage checks again at activation.
-        lock,err:=api.TransportLock(h.dir,h.uid,true);if err!=nil{return err}
-        lock.Close()
-        path:=h.binary()
-        s,err:=state(path);if err!=nil{return err}
-        if _,err=verify(ctx,path,s.Current);err!=nil{return err}
-        a,_,err:=parseTarget(data,next);if err!=nil{return err}
-        _,err=download.Archive(ctx,a,out)
-        return err
+        current,err:=state(h.binary());if err!=nil{return err}
+        if _,err=verifyWithTicket(ctx,h.binary(),current.Current,online);err!=nil{return err}
+        dir,err:=os.MkdirTemp("","janus-approval-check-");if err!=nil{return err}
+        defer os.RemoveAll(dir)
+        path:=filepath.Join(dir,"janus-approval")
+        if err=os.WriteFile(path,data,0700);err!=nil{return err}
+        if _,err=verifyWithTicket(ctx,path,release{next,sum(data),api.Protocol,false},online);err!=nil{return errors.New("approval signature or notarization unavailable; verify the download on this Mac while online")}
+        return nil
+    },Activate:func(cmd *cobra.Command,next string,data []byte)error{
+        if len(data)==0||len(data)>maxSize{return invalid}
+        return manage(cmd,"upgrade",nil,data,release{next,sum(data),api.Protocol,false})
+    },Rollback:func(cmd *cobra.Command)error{
+        return Manage(cmd,"rollback",nil)
     }}
 }
 
 func Manage(cmd *cobra.Command,action string,guard func()error)error{
+    return manage(cmd,action,guard,nil,release{})
+}
+
+func manage(cmd *cobra.Command,action string,guard func()error,data []byte,candidate release)error{
     if action=="list"||action=="info"{return describe(cmd)}
     if runtime.GOOS=="darwin"&&os.Geteuid()==0{return errors.New("manage approval as the signed-in Mac user without sudo")}
     if runtime.GOOS=="linux"&&os.Geteuid()!=0{return errors.New("use sudo janus plugin "+action+" remote-approval on Ubuntu")}
-    var candidate release
-    var data []byte
     var err error
-    if action=="install"||action=="upgrade"{
+    online:=data==nil
+    if data==nil&&(action=="install"||action=="upgrade"){
         file,_:=cmd.Flags().GetString("file")
         data,candidate,err=fetch(cmd.Context(),file,cmd.ErrOrStderr())
         if err!=nil{return err}
@@ -198,7 +204,7 @@ func Manage(cmd *cobra.Command,action string,guard func()error)error{
     old,liveErr:=h.status()
     var original []byte
     if s.Current.Version!=""{
-        original,err=verify(cmd.Context(),path,s.Current)
+        original,err=verifyWithTicket(cmd.Context(),path,s.Current,online)
         if err!=nil{return err}
         if action=="install"{return errors.New("already installed; use janus plugin upgrade remote-approval")}
         if action=="upgrade"{
@@ -239,7 +245,7 @@ func Manage(cmd *cobra.Command,action string,guard func()error)error{
     staged:=path+".staged"
     if err=atomic(staged,data,mode);err!=nil{return err}
     defer os.Remove(staged)
-    if _,err=verify(cmd.Context(),staged,candidate);err!=nil{return err}
+    if _,err=verifyWithTicket(cmd.Context(),staged,candidate,online);err!=nil{return err}
     if err=handshake(cmd.Context(),staged,candidate);err!=nil{return err}
     if original!=nil&&s.Current.Version==""{
         if err=atomic(path+".legacy",original,mode);err!=nil{return err}

@@ -51,6 +51,7 @@ REPO=https://github.com/leo1394/homebrew-janus
 VERSION=
 PREFIX=${HOME}/.local
 LOCAL=
+ACTIVATE_PLUGINS=0
 usage() { echo 'Usage: install.sh [--version X.Y.Z] [--prefix DIR] [--local BUILD_DIR]'; }
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -58,6 +59,7 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || { usage >&2; exit 1; }
             case "$1" in --version) VERSION=${2#v};; --prefix) PREFIX=$2;; --local) LOCAL=$2;; esac
             shift 2;;
+        --activate-plugins) ACTIVATE_PLUGINS=1; shift;;
         --help|-h) usage; exit 0;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 1;;
     esac
@@ -212,6 +214,9 @@ while IFS= read -r relative; do
     mkdir -p "$(dirname "$STAGE/retired/$relative")"
     mv "$PREFIX/$relative" "$STAGE/retired/$relative"
 done <<< "$RETIRED"
+if [ "$ACTIVATE_PLUGINS" -eq 1 ]; then
+    "$PREFIX/bin/janus" upgrade --offline - --yes
+fi
 SUCCESS=1
 if ! "$PREFIX/bin/janus" skill install; then
     echo 'Agent skill registration incomplete. Retry with janus skill install.' >&2

@@ -71,7 +71,7 @@ Use `janus approval set ID`, `janus rotate ID`, `janus remove ID` and `janus upg
 
 ## Enroll from a remote Mac runner
 
-Use a private interactive terminal on the runner under the macOS account that runs Janus. Its login Keychain must be unlocked.
+Use a private interactive terminal on the runner under the macOS account that runs Janus.
 
 ```sh
 janus spawn --input tty builder@example.com -p 3233
@@ -85,7 +85,9 @@ Use `--input auto|gui|tty` with `spawn`, `connect`, `rotate` and `credential`. T
 
 Verify a new SSH host's SHA-256 fingerprint independently before typing `yes`. Enter a new password twice within 180 seconds with echo off. Press Ctrl-C to cancel. For database certificate or plaintext warnings, check the details before typing `once` or `remember`. Enter cancels. Avoid recorded, shared, CI and agent terminals. Janus does not accept new passwords through arguments, environment variables or stdin pipes.
 
-Input selection leaves existing approvals unchanged. Local authentication still requires access to the Mac. Configure phone approval for supported devices in advance for subsequent remote access. If you see `KEYCHAIN_LOCKED`, unlock the login Keychain before retrying. Website passwords and MFA codes still use the native UI.
+If the macOS login Keychain is locked, Janus prompts to unlock it during interactive enrollment, rotation or an SSH, MySQL or PostgreSQL connection. Desktop mode uses the system dialog. In terminal mode, confirm and enter the **runner account's login Keychain password** once within 60 seconds with echo off. The command continues after unlocking. Wait for the separate device prompt before entering a device password. Cancellation, timeout or failure stops the attempt. Janus does not store the Keychain password. macOS controls how long the Keychain stays unlocked.
+
+Input selection leaves existing approvals unchanged. Local authentication still requires access to the Mac. Configure phone approval for supported devices in advance for subsequent remote access. If a noninteractive request returns `KEYCHAIN_LOCKED`, unlock the login Keychain on the Mac before retrying. Website passwords and MFA codes still use the native UI.
 
 ## First connection on macOS
 
@@ -109,7 +111,16 @@ Each listing checks each protocol, host and port combination once, with up to ei
 
 ### Plugin versions
 
-Use `janus upgrade` to update Core and all installed plugins to the same stable version. Review the plan once, or use `janus upgrade --yes` for unattended updates. Janus skips missing and current plugins. Finish active approvals and sessions before upgrading. Ubuntu requests administrator authorization when updating installed services.
+Run `janus upgrade` to update Core and installed plugins with one confirmation. Finish active approvals and sessions first. On Ubuntu, Janus downloads and verifies all components using the caller's network settings before requesting administrator authorization in the terminal. The installer verifies the signature independently without fetching the release again. `--yes` skips only the confirmation, not system authorization.
+
+```sh
+janus upgrade --check
+janus upgrade --diagnose
+janus upgrade --download-only --output update.janus
+janus upgrade --offline update.janus
+```
+
+`--check` lists updates. `--diagnose` checks the proxy configuration, release metadata and download endpoint without printing proxy URLs or passwords. `--download-only` saves a signed package without installing or overwriting an existing file. Match the OS, architecture, installation method, tap and required plugins. Stage on the target while online to retain Homebrew indexes and macOS notarization tickets. Clients through 0.6.1 need a one-time update through the original installation channel. Earlier releases lack the signature required for offline installation.
 
 If a plugin fails after Core updates, rerun the same command to finish. This also works after updating Core directly through Homebrew. Check versions with `janus plugin list`. The individual plugin commands remain available for maintenance.
 
@@ -377,7 +388,7 @@ janus plugin remove mobile-devices
 
 Janus downloads the native macOS architecture and verifies SHA-256, Developer ID, notarization and protocol compatibility. Removal keeps registered devices. Open sessions retain their version. Plain `devices`, help and completion never launch the plugin. Missing plugins return `MOBILE_PLUGIN_REQUIRED` in scripts, agent sessions and JSON mode. Set `JANUS_NONINTERACTIVE=1` to suppress install prompts in automated terminals. Mobile targets never fall back to SSH.
 
-Plugin downloads and `janus upgrade` use macOS `/usr/bin/curl`. Janus retries transient failures up to twice and shows progress on terminal stderr. Repeating the command can resume an interrupted download when the server supports byte ranges. Janus checks release metadata online and verifies SHA-256 before reusing a cached archive. It keeps one verified archive per component and architecture under `~/Library/Caches/Janus/downloads/`.
+Plugin downloads and `janus upgrade` use macOS `/usr/bin/curl`. Janus makes up to five attempts with randomized exponential backoff and shows progress on terminal stderr. Repeating the command can resume an interrupted download when the server supports byte ranges. Janus checks release metadata online and verifies SHA-256 before reusing a cached archive. It keeps one verified archive per component and architecture under `~/Library/Caches/Janus/downloads/`.
 
 Use `make package-mobile` for both plugin architectures or `make package` for Core and plugins. Development builds retain Go debug information. Release builds strip it. Build with `-tags janus_no_plugins` to disable plugin downloads and execution. Ad-hoc builds are for isolated tests and cannot pass production installation checks.
 

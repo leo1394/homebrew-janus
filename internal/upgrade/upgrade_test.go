@@ -2,14 +2,18 @@ package upgrade
 
 import (
     "context"
+    "crypto/sha256"
+    "fmt"
     "bytes"
     "errors"
     "os"
     "os/exec"
-    "github.com/leo1394/homebrew-janus/internal/metadata"
     "io"
     "strings"
     "testing"
+
+    "github.com/leo1394/homebrew-janus/internal/download"
+    "github.com/leo1394/homebrew-janus/internal/metadata"
 )
 func TestVersionOrdering(t *testing.T){
     for _,tc:=range []struct{a,b string;want int}{{"1.9.0","v1.10.0",-1},{"v1.10.0","1.9.0",1},{"1.0.0","1.0.0",0},{"2.0.0","1.99.99",1}}{got,err:=Compare(tc.a,tc.b);if err!=nil||got!=tc.want{t.Fatal(tc,got,err)}}
@@ -51,7 +55,23 @@ func TestUpgradeOutcomes(t *testing.T){
     })}
 }
 func testDependencies(current,next string)dependencies{
-    return dependencies{version:current,fetch:func(context.Context,string)([]byte,error){return []byte(`{"tag_name":"v`+next+`"}`),nil},executable:func()(string,error){return "/fixture/bin/janus",nil},owner:func(string)(target,error){return target{prefix:"/fixture",script:"/fixture/share/janus/install.sh"},nil},interactive:func()bool{return false},run:func(*exec.Cmd)error{return nil},output:func(*exec.Cmd)([]byte,error){return nil,errors.New("unexpected output call")},lookPath:func(string)(string,error){return "",errors.New("not on PATH")}}
+    remote,_:=pluginName("remote-approval",next)
+    mobile,_:=pluginName("mobile-devices",next)
+    sum:=""
+    for _,name:=range []string{coreName(next),remote,mobile,"janus-"+next+".arm64_sonoma.bottle.tar.gz","janus--"+next+".arm64_sonoma.bottle.tar.gz"}{
+        if name!=""{sum+=fmt.Sprintf("%x  %s\n",sha256.Sum256([]byte("data")),name)}
+    }
+    return dependencies{version:current,fetch:func(_ context.Context,url string)([]byte,error){
+        if url==download.LatestURL{return []byte(`{"tag_name":"v`+next+`"}`),nil}
+        if url==releaseBase(next)+"SHA256SUMS"{return []byte(sum),nil}
+        if url==releaseBase(next)+"SHA256SUMS.sig"{return []byte("test signature"),nil}
+        return nil,errors.New("unexpected URL")
+    },verify:func(v string,sums,sig []byte)error{
+        if v!=next||string(sums)!=sum||string(sig)!="test signature"{return errors.New("invalid release signature")}
+        return nil
+    },archive:func(context.Context,download.Asset,io.Writer)([]byte,error){return []byte("data"),nil},
+    prepare:func(*bundle,string)(string,func(),error){return "/fixture/stage",func(){},nil},
+    executable:func()(string,error){return "/fixture/bin/janus",nil},owner:func(string)(target,error){return target{prefix:"/fixture",script:"/fixture/share/janus/install.sh"},nil},interactive:func()bool{return false},run:func(*exec.Cmd)error{return nil},output:func(*exec.Cmd)([]byte,error){return nil,errors.New("unexpected output call")},lookPath:func(string)(string,error){return "",errors.New("not on PATH")}}
 }
 func TestUpgradeMetadataFailureNeverMeansLatest(t *testing.T){
     d:=testDependencies("1.0.0","1.1.0");d.fetch=func(context.Context,string)([]byte,error){return nil,errors.New("offline")}
@@ -81,7 +101,7 @@ func TestHomebrewUpgrade(t *testing.T){
         formula:=janusTap+"/janus";if tc.problem=="legacy"{formula=legacyJanusTap+"/janus"};if tc.problem=="wrong name"{formula="other/tap/janus"}
         d.owner=func(string)(target,error){return target{brew:"/fixture/brew",formula:formula},nil}
         installs,prepared,cleaned:=0,0,0
-        d.bottle=func(_ context.Context,next,tap string,_ io.Writer)(string,func(),error){
+        d.bottle=func(_ *bundle,next,tap string)(string,func(),error){
             if next!="1.2.0"||tap+"/janus"!=formula{t.Fatal(next,tap)}
             if tc.problem=="invalid"{return "",nil,errors.New("checksum mismatch")}
             prepared++
@@ -152,7 +172,8 @@ func TestPublishedBottleDownload(t *testing.T){
     if v==""{t.Skip("requires a published version and Homebrew")}
     home:=os.Getenv("HOME")
     t.Setenv("HOME",t.TempDir())
-    path,cleanup,err:=prepareBottle(t.Context(),v,legacyJanusTap,os.Stderr)
+    b:=publishedBundle(t,v,target{brew:"brew",formula:legacyJanusTap+"/janus"})
+    path,cleanup,err:=prepareBottle(b,v,legacyJanusTap)
     if err!=nil{t.Fatal(err)}
     defer cleanup()
     t.Setenv("HOME",home)
@@ -184,19 +205,21 @@ func TestUbuntuUpgradeAuthorization(t *testing.T){
         d.interactive=func()bool{return tc.name!="no tty"}
         d.owner=func(string)(target,error){t.Fatal("privileged upgrade ran before authorization");return target{},nil}
         calls:=0
-        d.elevate=func(path string,args,env []string)error{
+        d.elevate=func(c *exec.Cmd)error{
             calls++
-            if path!="/usr/bin/sudo"||strings.Join(args," ")!="/usr/bin/sudo -- /usr/local/bin/janus "+tc.wantArgs{t.Fatal(path,args)}
+            if c.Path!="/usr/bin/sudo"||strings.Join(c.Args," ")!="/usr/bin/sudo -- /usr/local/bin/janus upgrade --offline - --yes"{t.Fatal(c.Args)}
+            b,e:=readBundle(c.Stdin,d.verify);if e!=nil||b.version!=next{t.Fatal(e)}
+            if tc.name!="plugin only"&&len(b.files[coreName(next)])==0{t.Fatal("authorized without Core")}
             if tc.name=="authorization unavailable"{return errors.New(tc.name)}
             return nil
         }
         cmd:=command(d)
         var out bytes.Buffer
-        cmd.SetOut(&out);cmd.SetErr(&out);cmd.SetArgs([]string{})
+        cmd.SetOut(&out);cmd.SetErr(&out);cmd.SetIn(strings.NewReader("y\n"));cmd.SetArgs([]string{})
         if tc.flag!=""{cmd.SetArgs([]string{tc.flag})}
         err:=cmd.Execute()
         if (tc.wantError=="")!=(err==nil)||err!=nil&&!strings.Contains(err.Error(),tc.wantError){t.Fatal(err,out.String())}
         if calls>1||(calls==1)!=(tc.wantArgs!=""){t.Fatal("authorization count",calls)}
-        if strings.Contains(out.String(),"[y/N]"){t.Fatal("duplicate confirmation before re-exec")}
+        if strings.Count(out.String(),"[y/N]")>1{t.Fatal("duplicate confirmation")}
     })}
 }

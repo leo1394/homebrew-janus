@@ -133,6 +133,7 @@ func(r Runtime)ensure(ctx context.Context,profile *janus.Profile,a store.Account
         if _,err:=selection.Write(append(input,'\n'));err!=nil{_ = cmd.Process.Kill();return "",err}
     }
     timeout:=210*time.Second
+    if mode!=credentialinput.Unavailable{timeout+=keychainUnlockBudget}
     if p.DatabaseTLS=="auto"||upgradeTLS{timeout+=270*time.Second}
     select{
     case line:=<-result:

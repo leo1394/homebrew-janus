@@ -156,7 +156,10 @@ func runDatabaseCredential() -> Never {
         let websiteTransportNotice = isWebsite && websiteOrigin.hasPrefix("http://") ? localized("\nHTTP: this website connection is not encrypted.", "\nHTTP：此网站连接未加密。") : ""
         let websiteNotice = isWebsite ? localized("\nBrowser: \(browser.isEmpty ? "Janus" : browser)\nAction: fill this website only. Website login is not yet verified.", "\n浏览器：\(browser.isEmpty ? "Janus" : browser)\n操作：仅填写此网站。尚未验证网站登录。") : ""
         phase = "keychain_open"
-        let keychain = try credentialKeychain(terminal: input != "gui")
+        // Scoped sessions and background operations must never solicit a Keychain password.
+        let directConnection = operation == "read" && (provider == "mysql" || isPostgres) && sqlDatabase.isEmpty && sqlAccess.isEmpty
+        let interactive = (operation == "enroll" && !isWebsite) || directConnection
+        let keychain = try input == "gui" && !interactive ? loginKeychain() : credentialKeychain(input: input, parent: parent, allowUnlock: interactive)
         if input == "gui" {
             _ = NSApplication.shared
             installDialogEditingMenu()

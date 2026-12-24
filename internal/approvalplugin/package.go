@@ -88,6 +88,10 @@ func fetch(ctx context.Context,file string,out io.Writer)([]byte,release,error){
 }
 
 func verify(ctx context.Context,path string,r release)([]byte,error){
+    return verifyWithTicket(ctx,path,r,true)
+}
+
+func verifyWithTicket(ctx context.Context,path string,r release,online bool)([]byte,error){
     if !versionPattern.MatchString(r.Version)||r.Protocol!=api.Protocol||!digestPattern.MatchString(r.SHA256){return nil,invalid}
     b,err:=regular(path,true)
     if err!=nil||sum(b)!=r.SHA256{return nil,invalid}
@@ -107,7 +111,7 @@ func verify(ctx context.Context,path string,r release)([]byte,error){
         ctx,cancel:=context.WithTimeout(ctx,25*time.Second);defer cancel()
         if exec.CommandContext(ctx,"/usr/bin/codesign","--verify","--strict","-R",rule,path).Run()!=nil{
             // Fetch a missing ticket on a cold Mac with the same publisher and notarization requirement.
-            if !published||exec.CommandContext(ctx,"/usr/bin/codesign","--verify","--strict","--check-notarization","-R",rule,path).Run()!=nil{return nil,invalid}
+            if !online||!published||exec.CommandContext(ctx,"/usr/bin/codesign","--verify","--strict","--check-notarization","-R",rule,path).Run()!=nil{return nil,invalid}
         }
     }
     return b,nil

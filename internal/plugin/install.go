@@ -58,6 +58,10 @@ func verifyPublisher(path string)error{
 }
 
 func verifyMobileSignature(self,path string)error{
+    return checkMobileTicket(self,path,true)
+}
+
+func checkMobileTicket(self,path string,online bool)error{
     ctx,cancel:=context.WithTimeout(context.Background(),25*time.Second);defer cancel()
     data,err:=exec.CommandContext(ctx,"/usr/bin/codesign","-dv","--verbose=4",self).CombinedOutput()
     team:=regexp.MustCompile(`(?m)^TeamIdentifier=([A-Z0-9]{10})$`).FindSubmatch(data)
@@ -69,7 +73,7 @@ func verifyMobileSignature(self,path string)error{
     // A standalone executable cannot carry a stapled ticket. On a cold host
     // fetch it explicitly, keeping the same publisher and notarization rule.
     if exec.CommandContext(ctx,"/usr/bin/codesign","--verify","--strict","-R",requirement,path).Run()!=nil{
-        if exec.CommandContext(ctx,"/usr/bin/codesign","--verify","--strict","--check-notarization","-R",requirement,path).Run()!=nil{return invalid}
+        if !online||exec.CommandContext(ctx,"/usr/bin/codesign","--verify","--strict","--check-notarization","-R",requirement,path).Run()!=nil{return invalid}
     }
     return nil
 }

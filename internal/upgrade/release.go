@@ -4,7 +4,6 @@ import (
     "archive/tar"
     "bytes"
     "compress/gzip"
-    "context"
     "crypto/sha256"
     "fmt"
     "io"
@@ -12,21 +11,10 @@ import (
     "path/filepath"
     "runtime"
     "strings"
-
-    "github.com/leo1394/homebrew-janus/internal/download"
-    "github.com/leo1394/homebrew-janus/internal/metadata"
 )
 
-func prepareRelease(ctx context.Context,next string,stderr io.Writer)(string,func(),error){
-    if _,err:=parse(next);err!=nil{return "",nil,err}
-    if (runtime.GOOS!="darwin"&&runtime.GOOS!="linux")||(runtime.GOARCH!="arm64"&&runtime.GOARCH!="amd64"){return "",nil,fmt.Errorf("no precompiled release for %s/%s",runtime.GOOS,runtime.GOARCH)}
-    arch:=runtime.GOARCH;if arch=="amd64"{arch="x86_64"}
-    asset:="janus_"+next+"_"+runtime.GOOS+"_"+arch+".tar.gz"
-    base:=metadata.Repository+"/releases/download/v"+next+"/"
-    checksums,err:=download.Metadata(ctx,base+"SHA256SUMS");if err!=nil{return "",nil,fmt.Errorf("release checksum download: %w",err)}
-    digest,err:=checksum(checksums,asset);if err!=nil{return "",nil,err}
-    archive,err:=download.Archive(ctx,download.Asset{URL:base+asset,SHA256:digest,Limit:128<<20,Slot:"janus-"+arch,Label:"Janus "+next},stderr)
-    if err!=nil{return "",nil,fmt.Errorf("release archive download: %w",err)}
+func prepareRelease(b *bundle,next string)(string,func(),error){
+    archive:=b.files[coreName(next)]
     temp:=""
     if runtime.GOOS=="linux"{temp="/var/tmp"}
     directory,err:=os.MkdirTemp(temp,"janus-upgrade-");if err!=nil{return "",nil,err}

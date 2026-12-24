@@ -36,9 +36,11 @@ janus remove ID
 janus upgrade
 ```
 
-日常升级直接运行 `janus upgrade`。Janus 先检查 Core 和已安装的插件，只有发现可用更新时才在当前终端请求管理员授权。授权后按提示确认升级，无需重新执行命令。`--yes` 只跳过升级确认，管理员授权仍由系统处理。
+日常升级直接运行 `janus upgrade`。先确认升级计划，Janus 使用当前用户的网络与代理配置下载并验证所有组件，准备完成后才请求管理员授权。安装进程重新验签，安装和服务检查不依赖 GitHub。`--yes` 只跳过升级确认，管理员授权仍由系统处理。
 
-从 v0.5.1 升级时，旧版不会自动申请管理员授权。如果看到 `run sudo janus upgrade on Ubuntu`，请在交互终端执行一次 `sudo /usr/local/bin/janus upgrade`。v0.6.0 已支持自动申请授权，但会在检查版本之前请求。
+用 `janus upgrade --check` 查询版本，或运行 `janus upgrade --diagnose` 检查下载链路。非交互任务可使用 `janus upgrade --download-only --output update.janus`，稍后在交互终端运行 `janus upgrade --offline update.janus`。文件必须来自匹配平台、架构和插件的签名发布包。
+
+0.6.1 及更早版本仍使用旧升级流程。首次过渡时优先通过原渠道升级，旧客户端若提示 `run sudo janus upgrade on Ubuntu`，需要一次管理员授权。旧客户端不会识别新离线包。
 
 将 ID 换为设备列表中的标识或名称。每个终端重新授权，最长 30 分钟，输入 exit 或在手机撤销后连接关闭。已有的独立后台任务可能继续运行。修改设备、升级或卸载前请先结束活动终端和审批。轮换会先验证候选密码，失败保留旧密码。删除会移除对应的 SSH 凭据和设备记录，无需手工修改配置。
 

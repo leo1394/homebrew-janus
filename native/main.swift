@@ -27,15 +27,26 @@ func loginKeychain() throws -> SecKeychain {
     return keychain
 }
 // A terminal request must never trigger an implicit Keychain unlock dialog.
-func credentialKeychain(terminal: Bool) throws -> SecKeychain {
-    if !terminal { return try loginKeychain() }
-    try setKeychainInteraction(false)
+func credentialKeychain(input: String, parent: pid_t, allowUnlock: @autoclosure () -> Bool) throws -> SecKeychain {
+    if input != "gui" { try setKeychainInteraction(false) }
     let keychain = try loginKeychain()
-    var status = SecKeychainStatus()
-    try checked(SecKeychainGetStatus(keychain, &status))
-    guard status & kSecUnlockStateStatus != 0 else {
-        if CommandLine.arguments.last == "--database-credential" { fputs("JANUS_CREDENTIAL_ERROR keychain_locked\n", stderr) }
-        fail("login Keychain is locked. Unlock it on the Mac before retrying. [KEYCHAIN_LOCKED]")
+    do {
+        try ensureLoginKeychainUnlocked(input: input, terminal: CredentialTerminal(parent: parent, timeout: 60), allowUnlock: allowUnlock, isUnlocked: {
+            var status = SecKeychainStatus()
+            try checked(SecKeychainGetStatus(keychain, &status))
+            return status & kSecUnlockStateStatus != 0
+        }, unlock: { password in
+            if let password { return SecKeychainUnlock(keychain, UInt32(password.count), password.baseAddress, true) }
+            return SecKeychainUnlock(keychain, 0, nil, false)
+        })
+    } catch let error as LoginKeychainError {
+        if CommandLine.arguments.last == "--database-credential" { fputs("JANUS_CREDENTIAL_ERROR \(error.rawValue)\n", stderr) }
+        switch error {
+        case .locked: fail("login Keychain is locked. Unlock it on the Mac before retrying. [KEYCHAIN_LOCKED]")
+        case .cancelled: fail("login Keychain unlock cancelled [KEYCHAIN_UNLOCK_CANCELLED]")
+        case .timeout: fail("login Keychain unlock timed out [KEYCHAIN_UNLOCK_TIMEOUT]")
+        case .failed: fail("could not unlock the macOS login Keychain. Check the Keychain password. [KEYCHAIN_UNLOCK_FAILED]")
+        }
     }
     return keychain
 }
@@ -233,7 +244,7 @@ if args.count == 2 && ["--commit-ssh", "--discard-ssh"].contains(args[1]) {
         let caller = getppid()
         _ = try checkedMigrationParent(caller, migrationTeam(currentHelperIdentifier), expectedIdentifier: "com.janus.ai.confidential.cli")
         guard inputMode == "tty", !trial.isEmpty else { fail("invalid enrollment request") }
-        let keychain = try credentialKeychain(terminal: true)
+        let keychain = try credentialKeychain(input: "unavailable", parent: caller, allowUnlock: false)
         guard let candidate = try item(keychain, trialService, user) else { exit(0) }
         guard getppid() == caller else { exit(1) }
         if args[1] == "--discard-ssh" {
@@ -306,7 +317,7 @@ guard prompt.lowercased().contains("password:") else { fail("unsupported SSH cha
 var credentialStage = "keychain_lookup"
 do {
     trace("keychain_lookup")
-    let keychain = try credentialKeychain(terminal: inputMode != "gui")
+    let keychain = try credentialKeychain(input: inputMode, parent: parent, allowUnlock: sshStartedByJanus(parent))
     if credentialNamespace.isEmpty && recoverySlot.isEmpty, try item(keychain, service, user) == nil, try item(keychain, previousService, user) != nil {
         credentialStage = "identity_migration"
         try migratePreviousIdentity(host: host, user: user, port: port)

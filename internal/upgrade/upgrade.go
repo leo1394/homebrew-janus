@@ -49,7 +49,7 @@ func stableVersion(data []byte)(string,error){
 func confirm(in io.Reader)bool{line,err:=bufio.NewReader(in).ReadString('\n');if err!=nil{return false};answer:=strings.ToLower(strings.TrimSpace(line));return answer=="y"||answer=="yes"}
 
 type installation struct{Method string `json:"method"`;Prefix string `json:"prefix"`;Version string `json:"version"`;Repository string `json:"repository,omitempty"`}
-type target struct{prefix,script,brew,formula string;adopt,ubuntu bool}
+type target struct{prefix,script,brew,formula,keg string;adopt,ubuntu bool}
 func ownership(executable string)(target,error){
     resolved,err:=filepath.EvalSymlinks(executable);if err!=nil{return target{},err}
     if runtime.GOOS=="linux"{return ubuntuTarget(resolved)}
@@ -63,7 +63,7 @@ func ownership(executable string)(target,error){
         if filepath.IsAbs(root)&&filepath.Dir(keg)==filepath.Join(root,"janus")&&resolved==filepath.Join(keg,"bin","janus"){
             f,err:=os.Open(filepath.Join(keg,"INSTALL_RECEIPT.json"));if err!=nil{return target{},fmt.Errorf("cannot determine Homebrew ownership: %w",err)}
             defer f.Close()
-            if tap:=receiptTap(io.LimitReader(f,1<<20));officialTap(tap){return target{brew:brew,formula:tap+"/janus"},nil}
+            if tap:=receiptTap(io.LimitReader(f,1<<20));officialTap(tap){return target{brew:brew,formula:tap+"/janus",keg:keg},nil}
         }
         return target{},errors.New("ambiguous Homebrew ownership; upgrade using the owning package manager")
     }
@@ -81,7 +81,10 @@ func ownership(executable string)(target,error){
 const ubuntuCLI="/usr/local/bin/janus"
 
 type dependencies struct {
-    elevate func(string,[]string,[]string)error
+    elevate func(*exec.Cmd)error
+    probe func(context.Context,string)error
+    verify verifier
+    archive func(context.Context,download.Asset,io.Writer)([]byte,error)
     plugins []Plugin
     version string
     fetch func(context.Context,string)([]byte,error)
@@ -91,56 +94,92 @@ type dependencies struct {
     run func(*exec.Cmd)error
     output func(*exec.Cmd)([]byte,error)
     lookPath func(string)(string,error)
-    bottle func(context.Context,string,string,io.Writer)(string,func(),error)
-    prepare func(context.Context,string,io.Writer)(string,func(),error)
+    bottle func(*bundle,string,string)(string,func(),error)
+    prepare func(*bundle,string)(string,func(),error)
 }
 func Command(plugins ...Plugin)*cobra.Command{
-    d:=dependencies{plugins:plugins,version:metadata.Version,fetch:download.Metadata,executable:os.Executable,owner:ownership,interactive:func()bool{return term.IsTerminal(int(os.Stdin.Fd()))},run:func(c *exec.Cmd)error{return c.Run()},output:func(c *exec.Cmd)([]byte,error){return c.Output()},lookPath:exec.LookPath,prepare:prepareRelease,bottle:prepareBottle}
-    if runtime.GOOS=="linux"&&os.Geteuid()!=0{d.elevate=syscall.Exec}
+    d:=dependencies{plugins:plugins,version:metadata.Version,fetch:download.Metadata,probe:download.Probe,archive:download.Archive,verify:verifyManifest,executable:os.Executable,owner:ownership,interactive:func()bool{return term.IsTerminal(int(os.Stdin.Fd()))},run:func(c *exec.Cmd)error{return c.Run()},output:func(c *exec.Cmd)([]byte,error){return c.Output()},lookPath:exec.LookPath,prepare:prepareRelease,bottle:prepareBottle}
+    if runtime.GOOS=="linux"&&os.Geteuid()!=0{d.elevate=d.run}
     return command(d)
 }
 func command(d dependencies)*cobra.Command{
-    var yes bool
-    cmd:=&cobra.Command{Use:"upgrade",Short:"Upgrade Janus Core and all installed plugins together.",Long:"Check GitHub's latest stable release over HTTPS. One confirmation (or --yes) covers Core and installed plugins. Missing plugins are never installed. Rerun to finish pending plugins even when Core is current. Finish active approval sessions first. On Ubuntu, Janus checks for updates first and requests administrator authorization in the same terminal only when an update is available. Homebrew installations use a verified release bottle without updating taps. Standalone installs use the checksum-verified target release and update helpers, manuals and completions together. Manually installed PREFIX/bin/janus binaries can initialize installer metadata after confirmation. Source builds require a manual rebuild. No implicit downgrade; non-interactive input never approves an update.",Args:cobra.NoArgs,Example:"  janus upgrade\n  janus upgrade --yes"}
+    var yes,check,diagnose,downloadOnly bool
+    var offline,output string
+    cmd:=&cobra.Command{Use:"upgrade",Short:"Upgrade Janus Core and all installed plugins together.",Long:"Check for a stable version and verify its signed release before installation. One confirmation covers Core and installed plugins. Missing plugins are never installed. Finish active approval sessions first. On Ubuntu, Janus downloads as the caller before requesting administrator authorization. Homebrew installations use a local bottle without updating taps. Offline packages must match the platform and installation method. No implicit downgrade.",Args:cobra.NoArgs,Example:"  janus upgrade\n  janus upgrade --check\n  janus upgrade --download-only --output update.janus\n  janus upgrade --offline update.janus"}
     cmd.Flags().BoolVar(&yes,"yes",false,"Approve an available upgrade without an interactive prompt")
+    cmd.Flags().BoolVar(&check,"check",false,"Show available updates without downloading packages or installing")
+    cmd.Flags().BoolVar(&diagnose,"diagnose",false,"Check release connectivity and package metadata without installing")
+    cmd.Flags().BoolVar(&downloadOnly,"download-only",false,"Save a verified offline package without installing")
+    cmd.Flags().StringVar(&output,"output","","Destination for --download-only (must not exist)")
+    cmd.Flags().StringVar(&offline,"offline","","Install from a signed local package without fetching releases")
+    cmd.MarkFlagsMutuallyExclusive("check","diagnose","download-only","offline")
     cmd.RunE=func(cmd *cobra.Command,args []string)error{
-        data,next,err:=latest(cmd.Context(),d.fetch);if err!=nil{return err}
-        ordering,err:=Compare(d.version,next);if err!=nil{return fmt.Errorf("development build requires an explicit rebuild/install: %w",err)}
-        if ordering>0{fmt.Fprintf(cmd.OutOrStdout(),"Installed janus v%s is newer than stable v%s; no downgrade performed.\n",d.version,next);return nil}
-        plan,err:=pendingPlugins(d.plugins,next);if err!=nil{return err}
-        if ordering==0&&len(plan)==0{fmt.Fprintf(cmd.OutOrStdout(),"Congrats! You're already on the latest version of janus (which is v%s)\n",next);return nil}
-        executable,err:=d.executable();if err!=nil{return err}
-        // Do read-only checks as the caller. Only the installed CLI may
-        // continue via sudo. It rechecks the release and plugins as root and
-        // owns the single confirmation, downloads and installation.
-        if d.elevate!=nil{
-            if executable!=ubuntuCLI{return errors.New("unsupported Ubuntu installation; expected provisioned /usr/local/bin/janus")}
-            if !d.interactive(){return errors.New("update available; run janus upgrade in an interactive terminal for administrator authorization")}
-            if err:=cmd.Context().Err();err!=nil{return err}
-            fmt.Fprintf(cmd.ErrOrStderr(),"Janus v%s is available. Administrator authorization is required to continue.\n",next)
-            args:=[]string{"/usr/bin/sudo","--",ubuntuCLI,"upgrade"}
-            if yes{args=append(args,"--yes")}
-            return d.elevate(args[0],args,os.Environ())
+        if output!=""&&!downloadOnly{return errors.New("--output requires --download-only")}
+        if cmd.Flags().Changed("offline")&&offline==""{return errors.New("missing offline package path")}
+        var b *bundle
+        var next string
+        var err error
+        if offline!=""{
+            if offline=="-"&&!yes{return errors.New("stdin packages require --yes")}
+            b,err=openBundle(offline,cmd.InOrStdin(),d.verify)
+            if err!=nil{return fmt.Errorf("offline verification failed: %w",err)}
+            next=b.version
+        }else{
+            if diagnose{diagnoseEnvironment(cmd.OutOrStdout())}
+            _,next,err=latest(cmd.Context(),d.fetch);if err!=nil{return err}
+            if diagnose{return diagnoseRelease(cmd,d,next)}
         }
+        ordering,err:=Compare(d.version,next);if err!=nil{return fmt.Errorf("development build requires an explicit rebuild/install: %w",err)}
+        if ordering>0{
+            if offline!=""||downloadOnly{return errors.New("refusing upgrade to an older version")}
+            fmt.Fprintf(cmd.OutOrStdout(),"Installed janus v%s is newer than stable v%s; no downgrade performed.\n",d.version,next);return nil
+        }
+        plan,err:=pendingPlugins(d.plugins,next,downloadOnly);if err!=nil{return err}
+        if ordering==0&&len(plan)==0&&!downloadOnly{fmt.Fprintf(cmd.OutOrStdout(),"Congrats! You're already on the latest version of janus (which is v%s)\n",next);return nil}
+        executable,err:=d.executable();if err!=nil{return err}
         var destination target
-        if ordering<0{
+        if d.elevate!=nil{
+            if executable!=ubuntuCLI&&!downloadOnly&&!check{return errors.New("unsupported Ubuntu installation; expected provisioned /usr/local/bin/janus")}
+            destination=target{ubuntu:true}
+        }else if ordering<0||downloadOnly||runtime.GOOS=="linux"&&executable==ubuntuCLI{
             destination,err=d.owner(executable);if err!=nil{return err}
+        }
+        if ordering<0{
             if err=describeCore(cmd,d,destination,next);err!=nil{return err}
         }else{fmt.Fprintf(cmd.OutOrStdout(),"Janus Core v%s is current.\n",next)}
         for _,p:=range plan{fmt.Fprintf(cmd.OutOrStdout(),"  %s: v%s -> v%s\n",p.Name,p.current,next)}
-        if !yes {
+        if check{return nil}
+        if downloadOnly&&output!=""{
+            if _,e:=os.Lstat(output);!os.IsNotExist(e){return errors.New("offline package destination already exists or cannot be inspected")}
+        }
+        if !downloadOnly&&d.elevate!=nil&&!d.interactive(){return errors.New("administrator authorization requires an interactive terminal; use --download-only for unattended staging")}
+        if !yes&&!downloadOnly{
             if !d.interactive(){return fmt.Errorf("update available; rerun interactively or use 'janus upgrade --yes'")}
             fmt.Fprint(cmd.OutOrStdout(),"==> Do you want to proceed with the upgrade? [y/N] ")
             if !confirm(cmd.InOrStdin()){fmt.Fprintln(cmd.OutOrStdout(),"Upgrade cancelled.");return nil}
         }
-        for _,p:=range plan{
-            if err=p.Prepare(cmd.Context(),data,next,cmd.ErrOrStderr());err!=nil{return fmt.Errorf("prepare %s: %w; installation unchanged",p.Name,err)}
+        b,err=prepareBundle(cmd.Context(),d,b,next,destination,ordering<0||downloadOnly,plan,cmd.ErrOrStderr())
+        if err!=nil{return fmt.Errorf("prepare upgrade: %w; installation unchanged",err)}
+        fmt.Fprintln(cmd.OutOrStdout(),"Verified release signature and package checksums.")
+        if downloadOnly{
+            if output==""{output="janus-"+next+"-"+runtime.GOOS+"-"+platformArch()+".janus"}
+            if err=b.save(output);err!=nil{return err}
+            fmt.Fprintln(cmd.OutOrStdout(),"Saved offline package:",output)
+            return nil
+        }
+        if err=cmd.Context().Err();err!=nil{return err}
+        if d.elevate!=nil{
+            // The privileged process accepts bytes, never paths into a user-writable cache.
+            fmt.Fprintln(cmd.OutOrStdout(),"Administrator authorization required to install the verified update.")
+            child:=exec.CommandContext(cmd.Context(),"/usr/bin/sudo","--",ubuntuCLI,"upgrade","--offline","-","--yes")
+            child.Stdin=b.reader();child.Stdout=cmd.OutOrStdout();child.Stderr=cmd.ErrOrStderr()
+            if err=d.elevate(child);err!=nil{return fmt.Errorf("administrator authorization or offline installation failed: %w",err)}
+            return nil
         }
         verify:=executable
         if ordering<0{
-            if err=installCore(cmd,d,destination,next,&verify);err!=nil{return err}
-        }
-        if err=syncPlugins(cmd,d,verify,plan,next);err!=nil{return err}
+            if err=installCore(cmd,d,destination,next,&verify,b,len(plan)>0);err!=nil{return err}
+        }else if err=activatePlugins(cmd,plan,b);err!=nil{return err}
         if active,err:=d.lookPath("janus");err==nil{a,_:=filepath.EvalSymlinks(active);b,_:=filepath.EvalSymlinks(verify);if a!=b{return fmt.Errorf("v%s installed at %s, but PATH selects %s; update PATH before using the new version",next,verify,active)}}
         if ordering<0{fmt.Fprintf(cmd.OutOrStdout(),"Successfully upgraded janus from v%s to v%s.\n",d.version,next)}
         return nil
@@ -154,44 +193,57 @@ func describeCore(cmd *cobra.Command,d dependencies,destination target,next stri
     if destination.brew!=""{fmt.Fprintf(cmd.OutOrStdout(),"Method: Homebrew (%s), target v%s\n",destination.formula,next)}else{fmt.Fprintf(cmd.OutOrStdout(),"Method: standalone (%s), target v%s\n",destination.prefix,next);if destination.adopt{fmt.Fprintln(cmd.OutOrStdout(),"Initialize standalone installation metadata at this prefix.")}}
     return nil
 }
-func installCore(cmd *cobra.Command,d dependencies,destination target,next string,verify *string)error{
+func installCore(cmd *cobra.Command,d dependencies,destination target,next string,verify *string,b *bundle,plugins bool)error{
     var update *exec.Cmd
     installCtx:=cmd.Context()
     if destination.ubuntu{
-        payload,cleanup,err:=d.prepare(cmd.Context(),next,cmd.ErrOrStderr());if err!=nil{return fmt.Errorf("prepare upgrade: %w; installation unchanged",err)}
+        payload,cleanup,err:=d.prepare(b,next);if err!=nil{return fmt.Errorf("prepare upgrade: %w; installation unchanged",err)}
         defer cleanup()
-        return installUbuntu(cmd.Context(),payload,next)
+        return installUbuntu(cmd.Context(),payload,next,func()error{return finishPlugins(cmd,d,ubuntuCLI,b,plugins)})
     }
     if destination.brew!=""{
-        bottle,cleanup,err:=d.bottle(cmd.Context(),next,strings.TrimSuffix(destination.formula,"/janus"),cmd.ErrOrStderr());if err!=nil{return fmt.Errorf("prepare Homebrew bottle: %w",err)};defer cleanup()
+        bottle,cleanup,err:=d.bottle(b,next,strings.TrimSuffix(destination.formula,"/janus"));if err!=nil{return fmt.Errorf("prepare Homebrew bottle: %w",err)};defer cleanup()
         interrupted,stop:=signal.NotifyContext(installCtx,os.Interrupt,syscall.SIGTERM);defer stop()
         var cancel context.CancelFunc
         installCtx,cancel=context.WithTimeout(interrupted,10*time.Minute);defer cancel()
-        fmt.Fprintln(cmd.OutOrStdout(),"==> Installing the verified local bottle. Homebrew may download its package index if it is missing.")
+        if destination.keg!=""{
+            if _,err:=os.Lstat(filepath.Join(filepath.Dir(destination.keg),next));!os.IsNotExist(err){return errors.New("target Homebrew keg already exists or cannot be inspected; check brew list --versions janus")}
+        }
+        fmt.Fprintln(cmd.OutOrStdout(),"==> Installing the verified local bottle.")
         // brew install upgrades an existing linked keg from the local bottle.
         update=brewCommand(installCtx,destination.brew,"install","--formula",bottle)
         // A timeout must also stop children such as Git and curl.
         update.SysProcAttr=&syscall.SysProcAttr{Setpgid:true}
         update.Cancel=func()error{return syscall.Kill(-update.Process.Pid,syscall.SIGKILL)}
     }else{
-        if d.prepare!=nil{
-            payload,cleanup,err:=d.prepare(cmd.Context(),next,cmd.ErrOrStderr());if err!=nil{return fmt.Errorf("prepare upgrade: %w; installation unchanged",err)};defer cleanup()
-            update=exec.CommandContext(cmd.Context(),"/bin/bash",filepath.Join(payload,"share","janus","install.sh"),"--local",payload,"--version",next,"--prefix",destination.prefix)
-        }else{update=exec.CommandContext(cmd.Context(),"/bin/bash",destination.script,"--version",next,"--prefix",destination.prefix)}
+        payload,cleanup,err:=d.prepare(b,next);if err!=nil{return fmt.Errorf("prepare upgrade: %w; installation unchanged",err)};defer cleanup()
+        update=exec.CommandContext(cmd.Context(),"/bin/bash",filepath.Join(payload,"share","janus","install.sh"),"--local",payload,"--version",next,"--prefix",destination.prefix)
+        if plugins{
+            update.Args=append(update.Args,"--activate-plugins")
+            update.Stdin=b.reader()
+        }
     }
     update.Stdout=cmd.OutOrStdout();update.Stderr=cmd.ErrOrStderr()
+    rollback:=func(cause error)error{
+        if destination.keg==""{return cause}
+        return rollbackBrew(d,destination,next,cause)
+    }
     if err:=d.run(update);err!=nil{
         failure:=commandError(installCtx,err)
         // brew may fail after linking the new keg. Probe its own prefix with
         // a fresh deadline, but never assume success or replay an installation.
         if destination.brew!=""&&!errors.Is(failure,context.Canceled)&&cmd.Context().Err()==nil{
             if verifyCore(cmd.Context(),d,destination,next,verify)==nil{
-                return fmt.Errorf("Homebrew did not finish, but Janus Core v%s was verified at %s: %w",next,*verify,failure)
+                return rollback(fmt.Errorf("Homebrew did not finish, but Janus Core v%s was verified at %s: %w",next,*verify,failure))
             }
         }
-        return fmt.Errorf("upgrade failed: %w; inspect the installation before retrying",failure)
+        return rollback(fmt.Errorf("upgrade failed: %w; inspect the installation before retrying",failure))
     }
-    return verifyCore(cmd.Context(),d,destination,next,verify)
+    if err:=verifyCore(cmd.Context(),d,destination,next,verify);err!=nil{return rollback(err)}
+    if destination.brew!=""{
+        if err:=finishPlugins(cmd,d,*verify,b,plugins);err!=nil{return rollback(err)}
+    }
+    return nil
 }
 func verifyCore(parent context.Context,d dependencies,destination target,next string,verify *string)error{
     ctx,cancel:=context.WithTimeout(parent,15*time.Second);defer cancel()

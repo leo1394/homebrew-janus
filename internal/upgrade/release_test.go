@@ -4,10 +4,8 @@ import (
     "archive/tar"
     "bytes"
     "compress/gzip"
-    "context"
     "crypto/sha256"
     "fmt"
-    "io"
     "os"
     "os/exec"
     "path/filepath"
@@ -16,6 +14,7 @@ import (
     "testing"
 
     "github.com/leo1394/homebrew-janus/internal/metadata"
+    "github.com/leo1394/homebrew-janus/internal/download"
 )
 func releaseFixture(t *testing.T,extra *tar.Header,corrupt bool)[]byte{
     t.Helper();var archive bytes.Buffer;compressed:=gzip.NewWriter(&archive);writer:=tar.NewWriter(compressed)
@@ -63,7 +62,7 @@ func TestPostUpgradeMetadata(t *testing.T){
 func TestVerifiedPreparationOnlyAfterApproval(t *testing.T){
     for _,yes:=range []bool{false,true}{
         d:=testDependencies("1.0.0","1.2.0");prepared:=0;ran:=false
-        d.prepare=func(context.Context,string,io.Writer)(string,func(),error){prepared++;return "",nil,fmt.Errorf("checksum mismatch")}
+        d.prepare=func(*bundle,string)(string,func(),error){prepared++;return "",nil,fmt.Errorf("checksum mismatch")}
         d.run=func(*exec.Cmd)error{ran=true;return nil}
         cmd:=command(d);cmd.SetOut(&bytes.Buffer{});cmd.SetErr(&bytes.Buffer{});cmd.SetArgs([]string{});if yes{cmd.SetArgs([]string{"--yes"})}
         if err:=cmd.Execute();err==nil{t.Fatal("unexpected success")}
@@ -72,7 +71,7 @@ func TestVerifiedPreparationOnlyAfterApproval(t *testing.T){
 }
 func TestStandaloneUsesConfirmedPayloadAndCleansUp(t *testing.T){
     d:=testDependencies("1.0.0","1.2.0");cleaned:=false;ran:=false
-    d.prepare=func(_ context.Context,v string,_ io.Writer)(string,func(),error){if v!="1.2.0"{t.Fatal(v)};return "/fixture/stage",func(){cleaned=true},nil}
+    d.prepare=func(_ *bundle,v string)(string,func(),error){if v!="1.2.0"{t.Fatal(v)};return "/fixture/stage",func(){cleaned=true},nil}
     d.run=func(cmd *exec.Cmd)error{
         ran=true;want:="/bin/bash /fixture/stage/share/janus/install.sh --local /fixture/stage --version 1.2.0 --prefix /fixture"
         if strings.Join(cmd.Args," ")!=want{t.Fatal(cmd.Args)};return nil
@@ -87,7 +86,7 @@ func TestPublishedStandaloneDownload(t *testing.T){
     v:=os.Getenv("JANUS_TEST_STANDALONE_DOWNLOAD")
     if v==""{t.Skip("requires a published version and GitHub access")}
     t.Setenv("HOME",t.TempDir())
-    dir,cleanup,err:=prepareRelease(t.Context(),v,os.Stderr)
+    dir,cleanup,err:=prepareRelease(publishedBundle(t,v,target{}),v)
     if err!=nil{t.Fatal(err)}
     defer cleanup()
     if _,err=os.Stat(filepath.Join(dir,"bin","janus"));err!=nil{t.Fatal(err)}
@@ -112,4 +111,12 @@ echo "${0%/*}/Cellar"
         owner,err:=ownership(exe)
         if (err==nil)!=(tap==janusTap||tap==legacyJanusTap)||err==nil&&owner.formula!=tap+"/janus"{t.Fatal(owner,err)}
     }
+}
+
+func publishedBundle(t *testing.T,v string,dest target)*bundle{
+    t.Helper()
+    d:=dependencies{fetch:download.Metadata,archive:download.Archive,verify:verifyManifest}
+    b,err:=prepareBundle(t.Context(),d,nil,v,dest,true,nil,os.Stderr)
+    if err!=nil{t.Fatal(err)}
+    return b
 }

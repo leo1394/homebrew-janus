@@ -15,6 +15,7 @@
     "janus-approval_{version}_darwin_arm64",
     "janus-approval_{version}_darwin_x86_64"
   ],
+  "signed_manifest": true,
   "legacy_upgrade_bottles": true,
   "git_https": true,
   "verify": true

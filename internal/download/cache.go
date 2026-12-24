@@ -18,7 +18,7 @@ var slotName=regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,79}$`)
 var digestName=regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func Archive(ctx context.Context,a Asset,stderr io.Writer)([]byte,error){
-    ctx,cancel:=context.WithTimeout(ctx,5*time.Minute);defer cancel()
+    ctx,cancel:=context.WithTimeout(ctx,30*time.Minute);defer cancel()
     root,err:=os.UserCacheDir();if err!=nil{return nil,err}
     t:=transfer{asset:a,exchange:runCurl,delay:time.Second,out:terminal(stderr)}
     return t.archive(ctx,root)

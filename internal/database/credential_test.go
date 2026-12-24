@@ -39,6 +39,9 @@ func TestCredentialFailureClassification(t *testing.T){
         {nil,nil,errors.New("private error"),"JANUS_CREDENTIAL_ERROR caller_validation -67050","CALLER_VALIDATION_FAILED"},
         {nil,nil,errors.New("private error"),"JANUS_CREDENTIAL_ERROR terminal_input","TERMINAL_INPUT"},
         {nil,nil,errors.New("private error"),"JANUS_CREDENTIAL_ERROR keychain_locked","KEYCHAIN_LOCKED"},
+        {nil,nil,errors.New("private error"),"JANUS_CREDENTIAL_ERROR keychain_unlock_cancelled","KEYCHAIN_UNLOCK_CANCELLED"},
+        {nil,nil,errors.New("private error"),"JANUS_CREDENTIAL_ERROR keychain_unlock_failed","KEYCHAIN_UNLOCK_FAILED"},
+        {nil,nil,errors.New("private error"),"JANUS_CREDENTIAL_ERROR keychain_unlock_timeout","KEYCHAIN_UNLOCK_TIMEOUT"},
         {nil,nil,errors.New("private error"),"JANUS_CREDENTIAL_ERROR item_delete -25293","KEYCHAIN_DELETE_FAILED"},
         {nil,nil,errors.New("private error"),"private stderr username password","NATIVE_CREDENTIAL_FAILED"},
     }

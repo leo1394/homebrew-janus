@@ -71,7 +71,7 @@ janus connect ID
 
 ## 在远程 Mac Runner 上登记设备
 
-通过自己的交互式终端登录 Runner，使用运行 Janus 的 macOS 账户。确认该账户的登录钥匙串已经解锁。
+通过自己的交互式终端登录 Runner，使用运行 Janus 的 macOS 账户。
 
 ```sh
 janus spawn --input tty builder@example.com -p 3233
@@ -85,7 +85,9 @@ janus credential --add iam --iam-host iam.example.com --environment test --usern
 
 首次 SSH 连接请独立核对 SHA-256 指纹，输入 `yes` 确认。新密码在 180 秒内输入两次，全程不回显。按 Ctrl-C 取消。数据库出现证书或明文警告时，核实后可输入 `once` 或 `remember`，直接回车取消。请勿在录屏、共享、自动化或 Agent 终端中录入密码。Janus 不接受通过参数、环境变量或标准输入管道传入的新密码。
 
-输入方式不改变已保存凭据的审批策略。若后续连接需要本机认证，仍须在 Mac 上操作。要远程审批，请提前为支持的设备配置手机审批。遇到 `KEYCHAIN_LOCKED` 时需先解锁登录钥匙串。网站凭据和双因素验证码仍使用原生窗口。
+若 macOS 登录钥匙串已锁定，Janus 会在交互式登记、更新密码或连接 SSH、MySQL、PostgreSQL 时提示解锁。桌面使用系统解锁窗口。终端中请在 60 秒内确认并输入一次 **Runner 账户的登录钥匙串密码**（不回显）。解锁后原命令会继续，出现设备密码提示时再输入目标密码。取消、超时或解锁失败会停止本次操作。Janus 不保存钥匙串密码，解锁状态由 macOS 管理。
+
+输入方式不改变已保存凭据的审批策略。若后续连接需要本机认证，仍须在 Mac 上操作。要远程审批，请提前为支持的设备配置手机审批。非交互环境若返回 `KEYCHAIN_LOCKED`，请在 Mac 上解锁后重试。网站凭据和双因素验证码仍使用原生窗口。
 
 ## macOS 第一次连接
 
@@ -109,7 +111,16 @@ janus connect 'Build Server'
 
 ### 插件版本
 
-执行 `janus upgrade`，一次确认即可将 Core 和已安装的插件升级到同一稳定版本。未安装的插件不会自动安装，已是目标版本的插件会跳过。非交互环境可用 `janus upgrade --yes`。升级前请先结束配对、审批和授权会话。Ubuntu 会按需请求管理员授权，同步更新已安装的服务。
+执行 `janus upgrade`，一次确认即可升级 Core 和已安装的插件。升级前请结束配对、审批和授权会话。Ubuntu 使用当前用户的网络环境下载并验证所有组件，完成后才在当前终端请求管理员授权。安装进程独立验证签名，无需再次访问 GitHub。`--yes` 只跳过升级确认，不能代替系统授权。
+
+```sh
+janus upgrade --check
+janus upgrade --diagnose
+janus upgrade --download-only --output update.janus
+janus upgrade --offline update.janus
+```
+
+`--check` 仅查版本。`--diagnose` 检查代理配置状态、发布清单和下载地址，不显示代理地址或密码。`--download-only` 生成签名升级包，不安装或覆盖已有文件。离线包需匹配目标系统、架构、安装方式、Tap 和所需插件。建议在目标机器联网时提前下载，保留 Homebrew 索引和 macOS 公证缓存。0.6.1 及更早的客户端需要先通过原安装渠道升级到支持上述选项的版本，旧发布包不支持离线验签。
 
 如果 Core 已升级但插件更新失败，重新执行同一条命令即可补齐。直接通过 Homebrew 更新 Core 后也可以这样同步插件。用 `janus plugin list` 核对版本。单独的插件命令仍可用于维护。
 
@@ -394,7 +405,7 @@ janus plugin remove mobile-devices
 
 插件按 macOS 架构下载。安装时验证 SHA-256、开发者签名、公证和协议。卸载保留设备记录，旧会话可继续使用已加载的版本。普通 `devices`、帮助和补全不启动插件。脚本、Agent 和 JSON 模式缺少插件时返回 `MOBILE_PLUGIN_REQUIRED`。自动化调用可设置 `JANUS_NONINTERACTIVE=1` 禁止自动询问安装。插件不会通过 SSH 代替移动连接。
 
-插件下载和 `janus upgrade` 共用 macOS 的 `/usr/bin/curl`。临时网络故障最多自动重试两次，下载进度仅在终端的标准错误流显示。若服务器支持分段下载，重新执行命令可从断点继续。Janus 在线查询发布信息，重新校验 SHA-256 后才会复用缓存。每个组件和架构在 `~/Library/Caches/Janus/downloads/` 中保留一份已校验的安装包。
+插件下载和 `janus upgrade` 共用 macOS 的 `/usr/bin/curl`。遇到临时网络故障时最多尝试五次，重试间隔逐步延长并加入随机延迟，下载进度仅在终端的标准错误流显示。若服务器支持分段下载，重新执行命令可从断点继续。Janus 在线查询发布信息，重新校验 SHA-256 后才会复用缓存。每个组件和架构在 `~/Library/Caches/Janus/downloads/` 中保留一份已校验的安装包。
 
 开发时用 `make package-mobile` 分别构建两个架构。`make package` 同时打包主程序和插件。开发构建保留调试信息，正式构建裁剪 Go 调试信息。使用 `-tags janus_no_plugins` 可关闭插件下载及执行。临时签名包仅供隔离测试，无法通过生产安装校验。
 

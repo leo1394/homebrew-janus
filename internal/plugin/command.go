@@ -8,7 +8,7 @@ import (
     "encoding/json"
     "errors"
     "fmt"
-    "io"
+    "crypto/sha256"
     "os"
     "path/filepath"
     "runtime"
@@ -67,10 +67,23 @@ func (m *Manager)mobileUpgrade()upgrade.Plugin{
         s,err:=m.read()
         if errors.Is(err,missing){return "",nil}
         return s.Current.Version,err
-    },Prepare:func(ctx context.Context,data []byte,next string,out io.Writer)error{
-        a,err:=parseTarget(data,next);if err!=nil{return err}
-        _,err=download.Archive(ctx,a.archive(),out)
-        return err
+    },Preflight:func(ctx context.Context,next string,data []byte,online bool)error{
+        dir,e:=os.MkdirTemp("","janus-mobile-check-");if e!=nil{return e}
+        defer os.RemoveAll(dir)
+        if e=unpack(dir,data,&version{});e!=nil{return e}
+        self,e:=os.Executable();if e!=nil{return e}
+        if e=checkMobileTicket(self,filepath.Join(dir,mobileapi.Executable),online);e!=nil{return errors.New("mobile signature or notarization unavailable; verify the download on this Mac while online")}
+        return ctx.Err()
+    },Activate:func(cmd *cobra.Command,next string,data []byte)error{
+        a:=asset{Version:next,Digest:fmt.Sprintf("%x",sha256.Sum256(data)),Size:len(data)}
+        local:=*m
+        local.verify=func(path string)error{
+            self,e:=os.Executable();if e!=nil{return e}
+            return checkMobileTicket(self,path,false)
+        }
+        return local.activate(cmd,a,data,true)
+    },Rollback:func(cmd *cobra.Command)error{
+        return m.manage(cmd,"rollback")
     }}
 }
 
