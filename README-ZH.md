@@ -29,6 +29,8 @@ janus version
 
 已通过 `leo1394/janus/janus` 安装的用户继续运行 `janus upgrade` 即可。请保留原 Tap，无需卸载或重复安装。
 
+Tap 每 15 分钟检查一次稳定版。新版通过[分发检查](https://github.com/leo1394/homebrew-tap/actions/workflows/update.yml)后即可通过 Homebrew 安装。
+
 ### 独立安装（无需 Homebrew）
 
 与 Ubuntu 共用[安装脚本](https://raw.githubusercontent.com/leo1394/homebrew-janus/master/install.sh)，自动选择并校验当前架构的二进制包。

@@ -55,9 +55,9 @@ PUBLISH_NOTARY_PROFILE="janus-notary" ./publish.sh --target homebrew-janus --pre
 
 `scripts/native-assets.json` 列出 8 个附加发行文件和 4 个待公证的 macOS 插件。共享发布器调用 `make package-native-assets` 打包，在 Apple 接受公证后调用 `make verify-native-assets` 验证移动插件和 Ubuntu 安装包。使用独立 Tap 的版本包含 3 份 macOS Core 归档、2 份移动插件包、4 个审批插件、2 份 Ubuntu 包、2 个 Bottle 和 1 份 `SHA256SUMS`。变更产物时同步更新清单与打包目标，无需复制发布脚本。
 
-首次安装使用 `brew install leo1394/tap/janus`。源码和 Release 保留在 `leo1394/homebrew-janus`。共享发布器读取 `homebrew_tap`，为 `leo1394/tap` 和原有 `leo1394/janus` 分别打包相同的已签名程序，保留两种安装归属。标准文件名使用单连字符，旧 Tap 的兼容包使用双连字符。源码仓库保留兼容配方。
+首次安装使用 `brew install leo1394/tap/janus`。Janus 发布器仅向源码仓库发布签名包、校验清单和升级兼容包，无需 Tap 写权限。`legacy_upgrade_bottles` 为已安装的 CLI 保留两种本地安装归属。标准文件名使用单连字符，旧 Tap 的兼容包使用双连字符。源码仓库保留兼容配方。
 
-正式 Release 发布后，发布器将对应标签的 `Formula/janus.rb` 同步到 `leo1394/homebrew-tap`。如果同步失败，在 Janus 项目根目录运行 `python3 scripts/sync-homebrew-tap.py` 核对状态，再用 `python3 scripts/sync-homebrew-tap.py --apply` 单独重试同步。同步会拒绝降级、同版本替换和覆盖独立编辑。无需重新发布 Release。
+[独立 Tap 工作流](https://github.com/leo1394/homebrew-tap/actions/workflows/update.yml) 每 15 分钟检查公开的稳定版，核验通用安装包和公证签名，测试后自行构建 Bottle 并生成配方。如果分发失败，在 Tap 工作流中选择 `janus` 重试。无需重新发布 Janus。
 
 `make package-approval-assets` 构建 darwin、linux 的 arm64 和 x86_64 独立可执行文件。发布前对 Mac 资产完成公证，并将对应平台的 `janus-approval_VERSION_OS_ARCH` 随稳定版发布。没有发布时使用配套离线包的 `janus plugin install remote-approval --file /absolute/path/to/janus-approval`。常规 macOS Core 包不含审批插件。Ubuntu 的 janus_VERSION_linux_ARCH.tar.gz 提供主机端 CLI、Core 服务、配套插件和 systemd 单元。升级已拆分的服务时保留现有配置，install.sh 仅用于从旧单体服务迁移。
 

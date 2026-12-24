@@ -29,6 +29,8 @@ janus version
 
 If you installed `leo1394/janus/janus`, keep the original tap and run `janus upgrade`. No reinstall is required.
 
+The tap checks stable releases every 15 minutes. New versions appear in Homebrew after the [distribution checks](https://github.com/leo1394/homebrew-tap/actions/workflows/update.yml) pass.
+
 ### Standalone installation without Homebrew
 
 The [installer](https://raw.githubusercontent.com/leo1394/homebrew-janus/master/install.sh) is shared with Ubuntu. It downloads and verifies the binary for your architecture.
