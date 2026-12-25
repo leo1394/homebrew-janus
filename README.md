@@ -232,16 +232,23 @@ task-only instances use the local connection service. Agent devices show
 
 Use `janus agent session history DEVICE SESSION_ID | less` to page through Pi and OpenCode conversations when the server advertises `session.history`. Set a title with `janus agent session rename DEVICE SESSION_ID "New title"`.
 
-Agent terminals default to `--mouse local`. Select text and use your terminal's
-copy and paste shortcuts (⌘C and ⌘V on macOS) or its context menu. The terminal
-app controls the menu. Ctrl+C still reaches the agent. Viewers can copy locally
-but cannot send pasted input.
+Agent terminals default to `--mouse auto`. With viewport v1, scroll with a wheel,
+trackpad or Page Up / Page Down in a separate screen. Earlier agent messages load
+above terminal history when available. A dim divider marks the start of terminal
+output. User prompts stay literal. Assistant replies support headings, lists,
+bold text and code blocks. Set `NO_COLOR` to disable message styling.
+New output waits below your reading position.
+Press End or scroll down to resume live input. While browsing, typing and pastes
+stay local. Viewers can browse without taking control.
 
-Use `janus connect --mouse agent ID` for remote clicks and dragging. Press
-Ctrl+] then m to switch during a session. Mouse forwarding requires a terminal
-that reports its initial mouse modes. When the agent enables bracketed paste
-and the terminal supports mode queries, Janus preserves paste boundaries and
-ignores local shortcuts inside pasted text. Janus adds no trailing Enter.
+Press Ctrl+] then m to cycle through auto, local and agent mouse handling.
+Use `--mouse local` for native selection, copy, paste and context menus (⌘C and
+⌘V on macOS), or `--mouse agent` to forward mouse reports while live. Page keys
+work in all three viewport modes. Ctrl+C still reaches the agent while live.
+
+Older servers and windows larger than 400 columns or 160 rows at open use the
+original terminal stream, with local selection by default. Set
+`JANUS_DISABLE_VIEWPORT=1` to force that behavior. Ordinary SSH is unchanged.
 
 To stop or delete sessions in the agent session picker, type y and press Enter.
 Press Enter on an empty line or Esc to cancel.

@@ -169,7 +169,7 @@ func New(options Options) (*cobra.Command, error) {
         mouseSet:=cmd.Flags().Changed("mouse")
         if mouseSet{
             mouse,_:=cmd.Flags().GetString("mouse")
-            if mouse!="local"&&mouse!="agent"{return errors.New("--mouse must be local or agent")}
+            if mouse!="auto"&&mouse!="local"&&mouse!="agent"{return errors.New("--mouse must be auto, local or agent")}
             if localSSH||connectMobileDevices||cmd.Flags().Changed("database"){return errors.New("--mouse requires an AI agent device")}
         }
         if localSSH&&(emptyAgent||exclusiveAgent||connectMobileDevices||shareMCP!=""||cmd.Flags().Changed("database")){return errors.New("--local-ssh requires an SSH terminal")}
@@ -187,7 +187,7 @@ func New(options Options) (*cobra.Command, error) {
     }}
     connectCommand.Flags().StringP("database","d","","MySQL or PostgreSQL database for this connection (PostgreSQL discovers choices when omitted)")
     connectCommand.Flags().BoolVar(&exclusiveAgent,"exclusive",false,"Create an agent session with observe-only access for other connections")
-    connectCommand.Flags().String("mouse","local","Agent terminal mouse handling: local selection or agent reporting (Ctrl-] then m to switch)")
+    connectCommand.Flags().String("mouse","auto","Agent mouse: auto scroll, local selection or agent reporting (Ctrl-] then m to switch)")
     connectCommand.Flags().BoolVar(&emptyAgent,"empty",false,"Create a new agent session")
     connectCommand.Flags().StringVar(&shareMCP,"share-mcp","","Explicit local MCP stdio server and tool allowlist JSON (agent only)")
     connectCommand.RegisterFlagCompletionFunc("share-mcp",completeShareFile)

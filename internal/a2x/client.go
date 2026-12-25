@@ -58,6 +58,8 @@ type Client struct {
     delta func(Delta)
     slots chan struct{}
     capabilities Capabilities
+    viewportChanged chan struct{}
+    viewportSeq uint64
     terminalOpening bool
     terminalReadyRuns map[string]bool
     terminalReadyChanged chan struct{}
@@ -102,6 +104,8 @@ func (c *Client) read() {
         if m.Method!="" {
             if len(m.ID)>0 {
                 select {case c.slots<-struct{}{}:go func(){defer func(){<-c.slots}();c.handle(m)}();default:failure=errors.New("too many concurrent server requests");return}
+            } else if m.Method=="terminal.changed" {
+                c.receiveViewportChange(m.Params)
             } else if m.Method=="terminal.data" || m.Method=="terminal.exit" || m.Method=="terminal.control.changed" || m.Method=="terminal.ready" {
                 if err:=c.receiveTerminal(m);err!=nil{failure=err;return}
             } else if m.Method=="task.delta" {

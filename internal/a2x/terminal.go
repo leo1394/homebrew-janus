@@ -9,9 +9,9 @@ import (
 
 type TerminalMultiplex struct { ExclusiveRecoveryVersion int `json:"exclusiveRecoveryVersion,omitempty"`; ExclusiveSession bool `json:"exclusiveSession,omitempty"`; ReadinessVersion int `json:"readinessVersion,omitempty"`; Version int `json:"version"`; GeometryVersion int `json:"geometryVersion,omitempty"`; TakeoverPolicy string `json:"takeoverPolicy,omitempty"` }
 type Capabilities struct { TerminalMultiplex *TerminalMultiplex `json:"terminalMultiplex,omitempty"`; Type string `json:"type"`; Terminal bool `json:"terminal"`; MFARequired bool `json:"mfaRequired"` }
-type TerminalOptions struct { RunID string `json:"runId,omitempty"`; Mode string `json:"mode,omitempty"`; AfterSeq *uint64 `json:"afterSeq,omitempty"`; SessionID string `json:"sessionId"`; Cols int `json:"cols"`; Rows int `json:"rows"`; Term string `json:"term,omitempty"`; ColorTerm string `json:"colorTerm,omitempty"`; NoColor bool `json:"noColor"` }
+type TerminalOptions struct { ViewportVersion int `json:"viewportVersion,omitempty"`; RunID string `json:"runId,omitempty"`; Mode string `json:"mode,omitempty"`; AfterSeq *uint64 `json:"afterSeq,omitempty"`; SessionID string `json:"sessionId"`; Cols int `json:"cols"`; Rows int `json:"rows"`; Term string `json:"term,omitempty"`; ColorTerm string `json:"colorTerm,omitempty"`; NoColor bool `json:"noColor"` }
 type TerminalEvent struct { Ready bool; Cols int; Rows int; RunID string; Data []byte; Exit bool; Code int; Seq uint64; LastSeq uint64; ControlChanged bool; Epoch uint64; ControllerAttachmentID string; SessionID string }
-type TerminalAttachment struct { ObserveOnly bool `json:"observeOnly,omitempty"`; Ready bool `json:"ready"`; Cols int `json:"cols,omitempty"`; Rows int `json:"rows,omitempty"`; RunID string `json:"runId"`; AttachmentID string `json:"attachmentId"`; Role string `json:"role"`; Epoch uint64 `json:"epoch"`; FirstSeq uint64 `json:"firstSeq"`; LastSeq uint64 `json:"lastSeq"`; OutputGap bool `json:"outputGap"` }
+type TerminalAttachment struct { ViewportVersion int `json:"viewportVersion,omitempty"`; ObserveOnly bool `json:"observeOnly,omitempty"`; Ready bool `json:"ready"`; Cols int `json:"cols,omitempty"`; Rows int `json:"rows,omitempty"`; RunID string `json:"runId"`; AttachmentID string `json:"attachmentId"`; Role string `json:"role"`; Epoch uint64 `json:"epoch"`; FirstSeq uint64 `json:"firstSeq"`; LastSeq uint64 `json:"lastSeq"`; OutputGap bool `json:"outputGap"` }
 func(c *Client) Multiplex()bool {caps:=c.Capabilities();return caps.TerminalMultiplex!=nil&&caps.TerminalMultiplex.Version==1}
 func(c *Client) Attachment()TerminalAttachment{c.mu.Lock();defer c.mu.Unlock();return c.attachment}
 func(c *Client) CanControl()bool{if !c.Multiplex(){return true};return c.Attachment().Role=="control"}
@@ -35,6 +35,7 @@ func (c *Client) OpenTerminal(ctx context.Context,cols,rows int)error{
 func (c *Client) OpenTerminalWithOptions(ctx context.Context,options TerminalOptions)error{
     c.mu.Lock();options.SessionID=c.session;c.mu.Unlock()
     if options.Cols<1||options.Rows<1{return errors.New("invalid terminal size")}
+    if !c.Multiplex()||options.Cols>MaxViewportCols||options.Rows>MaxViewportRows{options.ViewportVersion=0}
     if !c.Multiplex(){options.Mode="";options.AfterSeq=nil;options.RunID="";return c.Call(ctx,"terminal.open",options,nil)}
     if options.Mode==""{options.Mode="control"};if options.Mode!="view"&&options.Mode!="control"{return errors.New("invalid terminal mode")}
     if options.AfterSeq!=nil&&*options.AfterSeq>0&&options.RunID==""{return errors.New("terminal resume cursor requires runId")}
@@ -44,6 +45,9 @@ func (c *Client) OpenTerminalWithOptions(ctx context.Context,options TerminalOpt
     if err:=c.Call(ctx,"terminal.open",options,&result);err!=nil{return err}
     if result.AttachmentID==""||(result.Role!="view"&&result.Role!="control"){return errors.New("invalid terminal attachment")}
     c.mu.Lock();defer c.mu.Unlock()
+    if result.ViewportVersion!=1||options.ViewportVersion!=1{result.ViewportVersion=0}
+    if result.ViewportVersion==1&&result.RunID==""{return errors.New("missing viewport runId")}
+    c.viewportSeq=0
     if c.controlRunID==result.RunID&&c.controlEpoch>=result.Epoch&&c.controlEpoch>0{result.Epoch=c.controlEpoch;result.Role="view";if c.controllerID==result.AttachmentID{result.Role="control"}}
     if c.capabilities.TerminalMultiplex.ReadinessVersion==1{result.Ready=result.Ready||c.terminalReadyRuns[options.SessionID+"\x00"+result.RunID]}else{result.Ready=false}
     c.attachment=result;c.signalTerminalReadyLocked();return nil

@@ -57,11 +57,13 @@ func terminalModifierBaseline(in,out *os.File)(*int,[]byte){
     }
     return nil,pending
 }
+var terminalBaselineModes=[]int{25,9,1000,1001,1002,1003,1004,1005,1006,1007,1015,1016,2004}
+
 // Never infer xterm private save/restore support from TERM. Terminal.app can
 // enable focus/mouse reports while ignoring both save/restore and DECRQM.
 func terminalInputBaseline(in,out *os.File)(map[int]bool,[]byte){
     baseline:=map[int]bool{};query:=""
-    for _,n:=range []int{9,1000,1001,1002,1003,1004,1005,1006,1007,1015,1016,2004}{query+=fmt.Sprintf("\x1b[?%d$p",n)}
+    for _,n:=range terminalBaselineModes{query+=fmt.Sprintf("\x1b[?%d$p",n)}
     if _,err:=io.WriteString(out,query);err!=nil{return baseline,nil}
     response:=regexp.MustCompile(`\x1b\[\?([0-9]+);([0-4])\$y`)
     pending:=[]byte{};deadline:=time.Now().Add(150*time.Millisecond)
@@ -71,7 +73,7 @@ func terminalInputBaseline(in,out *os.File)(map[int]bool,[]byte){
         buffer:=make([]byte,1024);n,err=unix.Read(int(in.Fd()),buffer);if err!=nil||n==0{break};pending=append(pending,buffer[:n]...)
         for {match:=response.FindSubmatchIndex(pending);if match==nil{break}
             mode,_:=strconv.Atoi(string(pending[match[2]:match[3]]));value,_:=strconv.Atoi(string(pending[match[4]:match[5]]))
-            if terminalInputMode(mode)&&(value==1||value==2){baseline[mode]=value==1}
+            if (mode==25||terminalInputMode(mode))&&(value==1||value==2){baseline[mode]=value==1}
             pending=append(pending[:match[0]],pending[match[1]:]...)
         }
         if len(pending)>8192{break}
@@ -82,8 +84,21 @@ func runAgentTerminal(ctx context.Context,client *a2x.Client,in,out *os.File,dev
     return runAgentTerminalInterval(ctx,client,in,out,device,time.Minute,agentMouse,loading...)
 }
 func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.File,device string,interval time.Duration,agentMouse bool,loading ...func())(err error){
+    mouse:="local";if agentMouse{mouse="agent"}
+    return runAgentTerminalMode(ctx,client,in,out,device,interval,agentTerminalPreferences{mouse:mouse},loading...)
+}
+func runAgentTerminalMode(ctx context.Context,client *a2x.Client,in,out *os.File,device string,interval time.Duration,prefs agentTerminalPreferences,loading ...func())(err error){
     events,err:=client.TerminalEvents();if err!=nil{return err}
     cols,rows,err:=term.GetSize(int(out.Fd()));if err!=nil{return err}
+    var view *agentViewport
+    var viewTick <-chan time.Time
+    var changes <-chan struct{}
+    var snapshotFailure <-chan time.Time
+    version:=0
+    if prefs.viewport&&client.Multiplex()&&cols<=a2x.MaxViewportCols&&rows<=a2x.MaxViewportRows&&os.Getenv("TERM")!="dumb"&&os.Getenv("JANUS_DISABLE_VIEWPORT")!="1"{
+        version=1;changes=client.ViewportChanges()
+    }
+    ctx,cancel:=signal.NotifyContext(ctx,syscall.SIGTERM,syscall.SIGHUP,syscall.SIGINT,syscall.SIGQUIT);defer cancel()
     state,err:=term.MakeRaw(int(in.Fd()));if err!=nil{return err}
     var exitCode *int
     defer func(){
@@ -95,18 +110,18 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
         }
     }()
     defer func(){err=errors.Join(err,term.Restore(int(in.Fd()),state))}()
-    ctx,cancel:=signal.NotifyContext(ctx,syscall.SIGTERM,syscall.SIGHUP,syscall.SIGINT);defer cancel()
     otherKeys,earlyInput:=terminalModifierBaseline(in,out)
     privateBaseline,privateInput:=terminalInputBaseline(in,out);earlyInput=append(earlyInput,privateInput...)
-    modes:=newTerminalModes(out,otherKeys);modes.privateBaseline=privateBaseline;defer func(){err=errors.Join(err,modes.Restore())}()
-    if err:=modes.setMouse(agentMouse);err!=nil{return err}
+    modes:=newTerminalModes(out,otherKeys);modes.privateBaseline=privateBaseline
+    defer func(){if view==nil{err=errors.Join(err,modes.Restore())}}()
+    if err:=modes.setMouse(prefs.mouse=="agent");err!=nil{return err}
     stopOnCancel:=context.AfterFunc(ctx,func(){client.Close()});defer stopOnCancel()
     // Closing the A2X connection also cancels any pending local tool calls.
     defer client.Close()
     resize:=make(chan os.Signal,1);signal.Notify(resize,syscall.SIGWINCH);defer signal.Stop(resize)
     stopLoading:=func(){};if len(loading)>0{stopLoading=loading[0]}else{stopLoading=startAgentLoading(out)};defer stopLoading()
     opened:=make(chan error,1)
-    go func(){request,done:=context.WithTimeout(ctx,30*time.Second);defer done();_,noColor:=os.LookupEnv("NO_COLOR");opened<-client.OpenTerminalWithOptions(request,a2x.TerminalOptions{Cols:cols,Rows:rows,Term:os.Getenv("TERM"),ColorTerm:os.Getenv("COLORTERM"),NoColor:noColor})}()
+    go func(){request,done:=context.WithTimeout(ctx,30*time.Second);defer done();_,noColor:=os.LookupEnv("NO_COLOR");opened<-client.OpenTerminalWithOptions(request,a2x.TerminalOptions{ViewportVersion:version,Cols:cols,Rows:rows,Term:os.Getenv("TERM"),ColorTerm:os.Getenv("COLORTERM"),NoColor:noColor})}()
     input:=make(chan agentTerminalInput,1);failed:=make(chan error,1);readerDone:=make(chan struct{})
     readerStarted:=false
     defer func(){cancel();if readerStarted{<-readerDone}}()
@@ -114,7 +129,7 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
     keyFlush:=time.NewTimer(time.Hour);keyFlush.Stop();defer keyFlush.Stop()
     var keyPacket agentTerminalInput
     controlNotice:=func(){
-        mouse:="local";if modes.agentMouse{mouse="agent"}
+        mouse:="local";if modes.agentMouse{mouse="agent"};if view!=nil{mouse=view.mouse}
         if !client.Multiplex(){fmt.Fprintf(out,"\x1b]2;Janus mouse: %s | Ctrl-] then m: mouse\a",mouse);return}
         role:="view";if client.CanControl(){role="control"}
         if client.Attachment().ObserveOnly{role="observe only"}
@@ -147,7 +162,7 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
         pendingInput.data=append(pendingInput.data,data...)
     }
     var exitLastSeq uint64
-    finish:=func(code int)error{if client.Multiplex()&&exitLastSeq>output.last{request,stop:=context.WithTimeout(ctx,5*time.Second);defer stop();replay,readErr:=client.ReadTerminal(request,output.last);if readErr!=nil{output.gap()}else if err:=output.replay(replay,modes);err!=nil{return err};if output.last<exitLastSeq{output.gap()}};if code!=0{return fmt.Errorf("remote terminal exited with status %d",code)};return nil}
+    finish:=func(code int)error{if view==nil&&client.Attachment().ViewportVersion!=1&&client.Multiplex()&&exitLastSeq>output.last{request,stop:=context.WithTimeout(ctx,5*time.Second);defer stop();replay,readErr:=client.ReadTerminal(request,output.last);if readErr!=nil{output.gap()}else if err:=output.replay(replay,modes);err!=nil{return err};if output.last<exitLastSeq{output.gap()}};if code!=0{return fmt.Errorf("remote terminal exited with status %d",code)};return nil}
     for {
         if inputAck==nil&&len(pendingInput.data)>0&&transportErr==nil{
             packet:=pendingInput
@@ -164,8 +179,32 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
         // Backpressure stdin once one read's worth is queued. Never drop or
         // retry bytes: the remote PTY may already have accepted them.
         nextInput:=input
-        if len(pendingInput.data)>=terminalReadSize{nextInput=nil}
+        if len(pendingInput.data)>=terminalReadSize||snapshotFailure!=nil{nextInput=nil}
+        var snapshots <-chan viewportResult
+        var pages <-chan viewportPage
+        if view!=nil{
+            view.fetchPage(ctx,client)
+            snapshots=view.snapshots;pages=view.pages
+            if err:=view.draw(out);err!=nil{return err}
+        }
         select {
+        case <-changes:
+            // Respond immediately after idle. The ticker catches bursts and
+            // notifications racing a snapshot without overlapping requests.
+            if view!=nil&&time.Since(view.lastPoll)>=time.Second/30{view.poll(ctx,client)}
+        case <-viewTick:
+            if view.notice!=""&&time.Now().After(view.noticeUntil){view.notice="";view.dirty=true}
+            if time.Since(view.lastPoll)>=time.Second/30{view.poll(ctx,client)}
+        case result:=<-snapshots:
+            if result.err!=nil{
+                // An exiting run may disappear just before terminal.exit is
+                // delivered. Give that event priority without replaying bytes.
+                snapshotFailure=time.After(250*time.Millisecond);continue
+            }
+            if err:=view.apply(result.screen);err!=nil{return err}
+        case <-snapshotFailure:return errors.New("terminal snapshot unavailable")
+        case page:=<-pages:
+            view.acceptPage(page)
         case <-heartbeat:
             if heartbeatAck==nil&&transportErr==nil{
                 heartbeatAck=make(chan error,1)
@@ -189,8 +228,21 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
             ticker:=time.NewTicker(interval);defer ticker.Stop();heartbeat=ticker.C
             keys.legacy=!client.Multiplex()
             if client.Multiplex(){
-                output.start(client.Attachment());stopLoading()
-                if client.Attachment().ObserveOnly{fmt.Fprint(out,"\r\n[Janus: exclusive session — observe only. Ctrl-] q detaches.]\r\n")}
+                stopLoading()
+                attachment:=client.Attachment()
+                if attachment.ViewportVersion==1{
+                    view=&agentViewport{agentTerminalPreferences:prefs,snapshots:make(chan viewportResult,1)}
+                    view.resize(cols,rows);keys.viewport=view;keys.baseline=privateBaseline
+                    defer func(){err=errors.Join(err,modes.Restore(),view.leave(out,privateBaseline))}()
+                    if err:=view.enter(modes);err!=nil{return err}
+                    pendingOutput=nil
+                    if exitCode==nil{view.poll(ctx,client)}
+                    refresh:=time.NewTicker(time.Second/30);defer refresh.Stop();viewTick=refresh.C
+                }else{
+                    // FirstSeq and OutputGap describe raw replay, not the viewport snapshot.
+                    output.start(attachment)
+                    if attachment.ObserveOnly{fmt.Fprint(out,"\r\n[Janus: exclusive session — observe only. Ctrl-] q detaches.]\r\n")}
+                }
                 controlNotice()
             }
             for _,event:=range pendingOutput{if err:=writeOutput(event);err!=nil{return err}};pendingOutput=nil;pendingBytes=0
@@ -205,10 +257,13 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
                 }
             }
             readerStarted=true;inputStream:=input;go func(){defer close(readerDone);readTerminal(ctx,in,inputStream,failed,client)}()
-            if c,r,e:=term.GetSize(int(out.Fd()));e==nil&&client.CanControl(){if err:=client.TerminalResize(c,r);err!=nil{failedWrite(err)}}
+            if c,r,e:=term.GetSize(int(out.Fd()));e==nil{
+                if view!=nil{view.resize(c,r);c,r=view.cols,view.rows}
+                if client.CanControl(){if err:=client.TerminalResize(c,r);err!=nil{failedWrite(err)}}
+            }
         case event:=<-events:
-            if event.ControlChanged{if opened!=nil{continue};stopLoading();controlNotice();if client.CanControl(){if c,r,e:=term.GetSize(int(out.Fd()));e==nil{_ = client.TerminalResize(c,r)}};continue}
-            if !event.Exit&&!event.ControlChanged&&(len(event.Data)>0||event.Seq>0){
+            if event.ControlChanged{if opened!=nil{continue};stopLoading();controlNotice();if client.CanControl(){if c,r,e:=term.GetSize(int(out.Fd()));e==nil{if view!=nil{c,r=view.cols,view.rows};_ = client.TerminalResize(c,r)}};continue}
+            if view==nil&&!event.Exit&&!event.ControlChanged&&(len(event.Data)>0||event.Seq>0){
                 if opened!=nil&&client.Multiplex(){pendingBytes+=len(event.Data);if pendingBytes>4<<20||len(pendingOutput)>=8192{return errors.New("early terminal output exceeds limit")};pendingOutput=append(pendingOutput,event)}else if err:=writeOutput(event);err!=nil{return err}
             }
             if event.Exit{exitCode=&event.Code;exitLastSeq=event.LastSeq;if opened==nil{return finish(event.Code)}}
@@ -222,12 +277,16 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
             if !keys.legacy&&keys.prefix&&!wasPrefix{writeAgentControlNotice(out,"local menu")}else if !keys.legacy&&wasPrefix&&!keys.prefix{controlNotice()}
             for _,action:=range actions{
                 if action=="mouse"{
-                    if err:=modes.setMouse(!modes.agentMouse);err!=nil{return err}
+                    if view!=nil{
+                        switch view.mouse{case "auto":view.mouse="local";case "local":view.mouse="agent";default:view.mouse="auto"}
+                        if err:=view.setMouse(modes);err!=nil{return err}
+                    }else if err:=modes.setMouse(!modes.agentMouse);err!=nil{return err}
                     controlNotice();continue
                 }
                 if action=="detach"{return nil}
                 request,stop:=context.WithTimeout(ctx,5*time.Second);var actionErr error
                 if action=="takeover"{actionErr=client.AcquireTerminal(request,true)}else{actionErr=client.ReleaseTerminal(request)};stop()
+                if actionErr!=nil&&view!=nil{view.notice="Control request failed";view.noticeUntil=time.Now().Add(2*time.Second);view.dirty=true;continue}
                 if actionErr!=nil{fmt.Fprintf(out,"\r\n[Janus: %s]\r\n",safeAgentText(actionErr.Error()))}
             }
             queueInput(data,packet.epoch)
@@ -236,10 +295,22 @@ func runAgentTerminalInterval(ctx context.Context,client *a2x.Client,in,out *os.
             queueInput(data,keyPacket.epoch)
         case err:=<-failed:return err
         case <-resize:
-            if opened==nil{if c,r,e:=term.GetSize(int(out.Fd()));e==nil&&client.CanControl(){if err:=client.TerminalResize(c,r);err!=nil{failedWrite(err)}}}
+            if opened==nil{if c,r,e:=term.GetSize(int(out.Fd()));e==nil{
+                if view!=nil{view.resize(c,r);c,r=view.cols,view.rows}
+                if client.CanControl(){if err:=client.TerminalResize(c,r);err!=nil{failedWrite(err)}}
+            }}
         case <-ctx.Done():return ctx.Err()
         case <-client.Done():
             // Drain already-decoded data/exit before reporting transport closure.
+            if version==1&&opened!=nil{
+                // Let open commit its negotiated mode before draining a close
+                // that arrived in the same transport read as the response.
+                if openErr:=<-opened;openErr!=nil{return openErr}
+                opened=nil
+            }
+            if view!=nil||client.Attachment().ViewportVersion==1{
+                for{select{case event:=<-events:if event.Exit{exitCode=&event.Code};default:if exitCode!=nil{return finish(*exitCode)};if transportErr!=nil{return transportErr};return client.Err()}}
+            }
             if client.Multiplex(){output.start(client.Attachment());for _,event:=range pendingOutput{stopLoading();if err:=output.sizedFrame(event.Seq,event.Data,event.Cols,event.Rows,modes);err!=nil{return err}};pendingOutput=nil}
             for {select{case event:=<-events:if !event.Exit&&!event.ControlChanged&&(len(event.Data)>0||event.Seq>0){stopLoading();if client.Multiplex(){if event.Seq==0{return errors.New("missing terminal output sequence")};if err:=output.sizedFrame(event.Seq,event.Data,event.Cols,event.Rows,modes);err!=nil{return err}}else if _,err:=modes.Write(event.Data);err!=nil{return err}};if event.Exit{exitCode=&event.Code};default:if exitCode!=nil{return finish(*exitCode)};if transportErr!=nil{return transportErr};return client.Err()}}
         }

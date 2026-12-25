@@ -109,6 +109,7 @@ type AgentInfo struct {
     Version string `json:"version,omitempty"`
     Capabilities struct {
         WorkspaceIsolation string `json:"workspaceIsolation,omitempty"`
+        TerminalMultiplex *struct{ViewportVersion int `json:"viewportVersion"`} `json:"terminalMultiplex,omitempty"`
         NativePTY bool `json:"nativePty"`
         ClientTools bool `json:"clientTools"`
         DelegatedTasks bool `json:"delegatedTasks"`

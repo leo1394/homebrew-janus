@@ -2,8 +2,77 @@ package cli
 
 import (
     "bytes"
+    "fmt"
     "testing"
 )
+
+func TestViewportLateHostReports(t *testing.T){
+    v:=sampleViewport(t)
+    var reports string
+    for _,mode:=range terminalBaselineModes{
+        for n:=0;n<=4;n++{reports+=fmt.Sprintf("\x1b[?%d;%d$y",mode,n)}
+    }
+    reports+="\x1b[>4;0m\x1b[>4;1m\x1b[>4;2m"
+    input:="e"+reports+"x\x1b[?25;1$yi\x1b[>4;2mt\r"
+    for step:=1;step<=len(input);step++{
+        k:=agentControlKeys{viewport:v,baseline:map[int]bool{25:false}}
+        var got []byte
+        for i:=0;i<len(input);i+=step{
+            b,a:=k.feed([]byte(input[i:min(i+step,len(input))]),true)
+            if len(a)!=0{t.Fatal(step,a)}
+            got=append(got,b...)
+        }
+        if string(got)!="exit\r"||k.baseline[25]||!k.baseline[2004]{t.Fatal(step,string(got),k.baseline)}
+    }
+    k:=agentControlKeys{viewport:v}
+    ordinary:="中文🙂\x1b[A\x1b[?999;1$y\x1b[?25;5$y\x1b[>5;1m"
+    if got,_:=k.feed([]byte(ordinary),true);string(got)!=ordinary{t.Fatalf("unrelated input changed: %q",got)}
+    if got,_:=k.feed([]byte("\x1b"+reports+"ok"),true);string(got)!="\x1bok"{t.Fatalf("Escape next to report: %q",got)}
+    k.feed([]byte{27},true)
+    if string(k.flush(true))!="\x1b"{t.Fatal("standalone Escape lost")}
+    if got,a:=k.feed([]byte("\x1d"+reports+"q"),true);len(got)!=0||len(a)!=1||a[0]!="detach"{t.Fatal("local prefix lost",got,a)}
+    legacy:=agentControlKeys{}
+    if got,_:=legacy.feed([]byte(reports),true);string(got)!=reports{t.Fatal("raw agent response intercepted")}
+}
+
+func TestViewportHostReportBoundary(t *testing.T){
+    v:=sampleViewport(t)
+    for _,report:=range []string{"\x1b[?2004;1$y","\x1b[>4;2m"}{
+        for split:=1;split<len(report);split++{
+            for _,epoch:=range []bool{true,false}{
+                if split==1&&!epoch{continue} // A bare Escape has its own timeout.
+                k:=agentControlKeys{viewport:v,baseline:map[int]bool{}}
+                if got,_:=k.feed([]byte(report[:split]),!epoch);len(got)!=0{t.Fatal(split,got)}
+                if epoch{k.changeEpoch()}
+                if got:=k.flush(true);len(got)!=0{t.Fatal(split,got)}
+                if got,_:=k.feed([]byte(report[split:]+"ok"),true);string(got)!="ok"{t.Fatal(split,epoch,string(got))}
+            }
+        }
+    }
+    for split:=1;split<len(pasteStart);split++{
+        k:=agentControlKeys{viewport:v}
+        k.feed([]byte(pasteStart[:split]),false);k.changeEpoch()
+        if got,a:=k.feed([]byte(pasteStart[split:]+"private\x1dt"+pasteEnd+"ok"),true);string(got)!="ok"||len(a)!=0{t.Fatal("stale paste",split,got,a)}
+    }
+}
+
+func TestViewportHostReportInsidePaste(t *testing.T){
+    v:=sampleViewport(t)
+    text:="中文\x1b[?2004;1$y\x1b[>4;2m\x1dq"
+    for _,framed:=range []bool{true,false}{
+        v.screen.BracketedPaste=framed
+        k:=agentControlKeys{viewport:v,baseline:map[int]bool{}}
+        paste:=pasteStart+text+pasteEnd
+        var got []byte
+        for _,b:=range []byte(paste){
+            data,a:=k.feed([]byte{b},true)
+            if len(a)!=0{t.Fatal(a)}
+            got=append(got,data...)
+        }
+        want:=text;if framed{want=paste}
+        if len(k.baseline)!=0||string(got)!=want{t.Fatalf("paste interpreted as host input: %q",got)}
+    }
+}
 func TestControlPasteAndMouse(t *testing.T){
     paste:=pasteStart+"中文🙂\n\x1dq\x1dt\x1dr\x1dm\x1b[93;5u\x1b[109u\x1b]title\x1b"+pasteEnd
     for _,legacy:=range []bool{false,true}{

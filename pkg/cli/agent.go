@@ -55,7 +55,7 @@ func connectAgentFlow(cmd *cobra.Command,s store.Store,r janus.SSHRuntime,p janu
     opened,stop:=context.WithTimeout(cmd.Context(),30*time.Second)
     exclusive,_:=cmd.Flags().GetBool("exclusive");if exclusive{session,err=client.OpenExclusive(opened)}else{session,err=client.Open(opened,session)};stop();if err!=nil{return err}
     if err:=s.SetSession(p.ID,session);err!=nil{return err}
-    if isTTY{mouse,_:=cmd.Flags().GetString("mouse");return runAgentTerminal(cmd.Context(),client,ttyIn,ttyOut,p.Name,mouse=="agent",loading)}
+    if isTTY{mouse,_:=cmd.Flags().GetString("mouse");return runAgentTerminalMode(cmd.Context(),client,ttyIn,ttyOut,p.Name,time.Minute,terminalPreferences(info,mouse),loading)}
     fmt.Fprintf(cmd.ErrOrStderr(),"Agent session %s. Enter a message; /exit closes this client.\n",safeAgentText(session))
     scanner:=bufio.NewScanner(cmd.InOrStdin());scanner.Buffer(make([]byte,4096),1<<20)
     for scanner.Scan(){

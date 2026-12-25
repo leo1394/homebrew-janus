@@ -251,9 +251,11 @@ Agent 设备显示为 `PLATFORM=a2x`，类型由远端服务确认。
 
 可用 `janus agent session history DEVICE SESSION_ID | less` 分页查看支持 `session.history` 的 Pi 和 OpenCode 会话。用 `janus agent session rename DEVICE SESSION_ID "新标题"` 设置标题。
 
-Agent 终端默认使用 `--mouse local`。拖选文本后，用本机终端的复制、粘贴快捷键（macOS 上为 ⌘C、⌘V）或右键菜单。菜单内容由终端应用决定。Ctrl+C 仍发送给远端。只读会话可在本地复制，粘贴内容不会发送给 Agent。
+Agent 终端默认使用 `--mouse auto`。支持 viewport v1 时，可在独立画面中用滚轮、触控板或 Page Up / Page Down 浏览历史。滚到终端历史开头后，Janus 会继续加载服务端可提供的原生对话。轻量分隔线下方是终端画面。历史中的用户输入保留原文，助手回复支持标题、列表、粗体和代码块。设置 `NO_COLOR` 可关闭历史消息的配色。浏览时新输出不会移动阅读位置，按键和粘贴不会发送到远端。按 End 或向下滚到底部即可恢复实时输入。只读查看者无需接管会话即可翻页。
 
-需要在 Agent 中点击或拖动时，运行 `janus connect --mouse agent ID`。会话内按 Ctrl+]，再按 m 切换模式。鼠标透传需要终端支持查询原有鼠标模式。Agent 请求分段粘贴（bracketed paste）且本地终端支持模式查询时，Janus 会保留粘贴边界，不把其中的内容当成本地快捷键。Janus 不额外发送回车。
+按 Ctrl+] 再按 m，依次切换 auto、local 和 agent。使用 `--mouse local` 可拖选文本并使用宿主终端的复制、粘贴快捷键（macOS 上为 ⌘C、⌘V）和右键菜单。使用 `--mouse agent` 可在实时画面中透传鼠标事件。三种视口模式都支持键盘翻页。实时控制时 Ctrl+C 仍发送给远端。
+
+旧服务端或连接时超过 400 列或 160 行的窗口沿用原始终端流，默认允许本地选择。设置 `JANUS_DISABLE_VIEWPORT=1` 可强制使用原有行为。普通 SSH 不受影响。
 
 在 Agent 会话列表中停止或删除会话时，输入 y 后按回车确认。直接回车或按 Esc 取消。
 
