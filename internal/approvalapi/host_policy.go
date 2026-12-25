@@ -154,6 +154,7 @@ type HostStatus struct{
     Saved bool
     PID int
     RelayNode bool
+    RequiresPrivate bool
     PairingRequired bool
     AddressConfig bool
     PrivateEndpoint string
@@ -189,6 +190,7 @@ func validPrivate(endpoint,listen string)bool{
 // An address change creates a new pairing generation even when changing
 // back to an earlier endpoint. Pure mode changes preserve the generation.
 func(s HostStatus)WithAddresses(mode Transport,origin,domain,bind string,port int)(HostPolicy,error){
+    if mode==RelayOnly&&s.RequiresPrivate{return HostPolicy{},errors.New("additional private approvers require private or dual")}
     p:=s.Policy
     p.Mode=mode
     if origin!=""{p.Origin=origin}
@@ -254,6 +256,10 @@ func Dispatch(dir string,c net.Conn,handle func(net.Conn))bool{
 }
 
 func PublishStatus(dir string,p HostPolicy,saved bool,endpoint,listen string,needsPairing func()bool)(net.Listener,error){
+    return PublishRosterStatus(dir,p,saved,endpoint,listen,needsPairing,func()bool{return false})
+}
+
+func PublishRosterStatus(dir string,p HostPolicy,saved bool,endpoint,listen string,needsPairing,requiresPrivate func()bool)(net.Listener,error){
     lock,err:=TransportLock(dir,uint32(os.Getuid()),false)
     if err!=nil&&!errors.Is(err,Busy){return nil,err}
     if lock!=nil{lock.Close()}
@@ -265,8 +271,7 @@ func PublishStatus(dir string,p HostPolicy,saved bool,endpoint,listen string,nee
     l,err:=net.Listen("unix",path)
     if err!=nil{return nil,err}
     if err=os.Chmod(path,0600);err!=nil{l.Close();return nil,err}
-    node:=filepath.Join(dir,"relay-node")
-    if runtime.GOOS=="linux"{node="/etc/janus-approval/relay-node"}
+    node:=NodePath(dir)
     go func(){
         for{
             c,err:=l.Accept()
@@ -274,8 +279,8 @@ func PublishStatus(dir string,p HostPolicy,saved bool,endpoint,listen string,nee
             c.SetDeadline(time.Now().Add(time.Second))
             st,e:=os.Lstat(node)
             ready:=e==nil&&st.Mode().IsRegular()&&st.Size()==32
-            _=json.NewEncoder(c).Encode(HostStatus{Protocol:Protocol,Version:metadata.Version,Policy:p,Saved:saved,PID:os.Getpid(),RelayNode:ready,PrivateEndpoint:endpoint,PrivateListen:listen,AddressConfig:!p.Gateway,PairingRequired:needsPairing()})
-            c.Close()
+            _=json.NewEncoder(c).Encode(HostStatus{Protocol:Protocol,Version:metadata.Version,Policy:p,Saved:saved,PID:os.Getpid(),RelayNode:ready,RequiresPrivate:requiresPrivate(),PrivateEndpoint:endpoint,PrivateListen:listen,AddressConfig:!p.Gateway,PairingRequired:needsPairing()})
+            go answerChallenge(c.(*net.UnixConn),node,p)
         }
     }()
     return l,nil

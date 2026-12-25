@@ -231,7 +231,11 @@ func serveMac(dir string)error{
     })
     go accept(test,func(c net.Conn){api.Dispatch(dir,c,func(c net.Conn){testRequest(c,h,cfg.Host)})})
     go accept(connection,func(c net.Conn){api.Dispatch(dir,c,func(c net.Conn){connectionRequest(c,roster,cfg.Host)})})
-    status,err:=api.PublishStatus(dir,policy,saved,endpoint,listen,roster.needsPairing);if err!=nil{return err}
+    status,err:=api.PublishRosterStatus(dir,policy,saved,endpoint,listen,roster.needsPairing,func()bool{
+        roster.mu.RLock()
+        defer roster.mu.RUnlock()
+        return len(roster.hubs)>1
+    });if err!=nil{return err}
     defer status.Close()
     log.Printf("approval transport=%s",policy.Mode)
     if tcp==nil{<-ctx.Done();return nil}

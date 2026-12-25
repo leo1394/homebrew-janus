@@ -164,7 +164,11 @@ func(h transportHost)apply(mode string,options transportOptions)(approval.HostSt
     previous,saved,err:=h.store.Load();if err!=nil{return empty,err}
     if saved!=s.Saved||saved&&previous!=s.Policy{return empty,errors.New("running and saved approval policies differ; check service configuration")}
     p,err:=options.policy(s,mode);if err!=nil{return empty,err}
-    if p.Mode!=approval.Private&&!s.RelayNode{return empty,errors.New("install and register this approval host's relay-node before enabling relay or dual")}
+    if p.Mode==approval.Private&&!s.RelayNode&&options.origin!=""{return empty,errors.New("initialize the relay origin with transport set relay or dual")}
+    if p.Mode!=approval.Private&&(!s.RelayNode||p.Origin!=s.Policy.Origin||s.Policy.Mode==approval.Private){
+        if options.origin==""&&(!saved||!s.RelayNode){return empty,errors.New("specify --relay-origin to enroll this node")}
+        if err=h.admit(p);err!=nil{return empty,err}
+    }
     if saved&&previous==p{return s,nil}
     if err=h.store.Save(p);err!=nil{return empty,fmt.Errorf("could not protect and save transport configuration: %w",err)}
     if err=h.restart(s.PID,p,true);err!=nil{
@@ -197,6 +201,7 @@ func printTransport(out io.Writer,s approval.HostStatus)error{
     _,err:=fmt.Fprintf(out,"Transport: %s\nConfiguration: %s\n"+
         "Private direct: %s\nPrivate endpoint: %s\nPrivate bind: %s\n"+
         "Relay: %s\nRelay origin: %s\n",s.Policy.Mode,source,direct,endpoint,listen,relay,origin)
+    if err==nil&&s.RelayNode{_,err=fmt.Fprintln(out,"Node identity: initialized")}
     if err==nil&&s.Policy.Gateway{
         _,err=fmt.Fprintln(out,"Push provider: gateway")
         if !s.PairingRequired&&err==nil{_,err=fmt.Fprintln(out,"Pairing: confirmed locally")}
@@ -210,7 +215,7 @@ func printTransport(out io.Writer,s approval.HostStatus)error{
         if s.Policy.Mode!=approval.Private{transport="relay"}
         prefix:=""
         if runtime.GOOS=="linux"{prefix="sudo "}
-        _,err=fmt.Fprintf(out,"Pairing: required. Scan a new QR code with the original phone: %sjanus approval pair --transport %s\n",prefix,transport)
+        _,err=fmt.Fprintf(out,"Pairing: required. Scan a new QR code with the original phone: %sjanus approval pair --transport %s --inline\n",prefix,transport)
     }
     return err
 }
@@ -238,12 +243,12 @@ func ConfigureTransport(parent *cobra.Command){
     }
     group:=&cobra.Command{Use:"transport",Short:"Inspect or configure this host's approval channels.",Args:cobra.NoArgs,RunE:run}
     set:=&cobra.Command{Use:"set private|relay|dual",Short:"Save as root and restart the idle approval service.",Args:cobra.MatchAll(cobra.ExactArgs(1),cobra.OnlyValidArgs),ValidArgs:[]string{"private","relay","dual"},RunE:run}
-    set.Long="Save as root and restart the idle approval service. Changing a private address, port or relay origin suspends phone approval until the original phone scans a fresh invitation."
+    set.Long="Save as root and restart the idle approval service. Joining a Relay requires its six-digit authenticator code at a foreground terminal. Changing a private address, port or relay origin suspends phone approval until the original phone scans a fresh invitation."
     set.Flags().StringVar(&options.address,"private-address","","Certificate DNS name or Tailscale IPv4 bind address")
     set.Flags().StringVar(&port,"private-port","","Private HTTPS port (1-65535)")
     set.Flags().StringVar(&options.endpoint,"private-endpoint","","Private HTTPS URL including port (https://name:port)")
     set.Flags().StringVar(&options.bind,"private-bind","","Local Tailscale IPv4 address, optionally with port")
-    set.Flags().StringVar(&options.origin,"relay-origin","","Registered HTTPS relay origin (defaults to the existing origin)")
+    set.Flags().StringVar(&options.origin,"relay-origin","","HTTPS relay origin (new enrollment requires a six-digit Relay MFA code)")
     group.AddCommand(&cobra.Command{Use:"show",Short:"Show the host policy, private endpoint and relay origin.",Args:cobra.NoArgs,RunE:run},set)
     parent.AddCommand(group)
 }

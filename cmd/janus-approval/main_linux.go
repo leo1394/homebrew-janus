@@ -93,7 +93,7 @@ func main(){
     hub,err:=approval.NewHub(dir,cfg.Host,endpoint,relay,cert.Certificate[0],phone);check(err)
     check(hub.RequirePairing(policy.PairingID,policy.PreviousEndpoint))
     local:=os.Getenv("JANUS_RELAY_LOCAL")=="1"&&origin==os.Getenv("JANUS_RELAY_ORIGIN")
-    if err=hub.ConfigureTransport(mode,origin,"/etc/janus-approval/relay-node",local);err!=nil{
+    if err=hub.ConfigureTransport(mode,origin,api.NodePath(dir),local);err!=nil{
         if saved||mode!=approval.Dual||os.Getenv("JANUS_APPROVAL_TRANSPORT")!=""{check(err)}
         policy.Mode=approval.Private
         log.Print("relay unavailable; private approval remains active")
